@@ -279,9 +279,12 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       window.addEventListener('resize', resizeCanvas);
 
       // Search field
-      document.getElementById('search-input').addEventListener('input', function(e) {
-        renderFileList(e.target.value);
-      });
+      const searchInputEl = document.getElementById('search-input');
+      if (searchInputEl) {
+        searchInputEl.addEventListener('input', function(e) {
+          renderFileList(e.target.value);
+        });
+      }
 
       // Canvas mouse interactions
       canvas.addEventListener('mousedown', function(e) {
@@ -323,16 +326,134 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
       // File upload listeners
       document.getElementById('file-uploader').addEventListener('change', function(e) {
-        handleUpload(e.target.files);
+        handleUploadFiles(e.target.files);
+        e.target.value = '';
       });
 
       document.getElementById('folder-uploader').addEventListener('change', function(e) {
-        handleUpload(e.target.files);
+        handleUploadFiles(e.target.files);
+        e.target.value = '';
+      });
+
+      // Drag and drop for sidebar and window
+      const sidebarEl = document.querySelector('aside');
+      if (sidebarEl) {
+        sidebarEl.addEventListener('dragover', function(e) {
+          e.preventDefault();
+        });
+        sidebarEl.addEventListener('drop', async function(e) {
+          e.preventDefault();
+          const items = await extractFilesFromDataTransfer(e.dataTransfer.items, e.dataTransfer.files);
+          handleUploadFileListWithPaths(items);
+        });
+      }
+
+      // Keyboard navigation with ArrowUp and ArrowDown
+      window.addEventListener('keydown', function(e) {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const target = e.target;
+        const isOtherInput = target && (
+          target.tagName === 'TEXTAREA' || 
+          (target.tagName === 'INPUT' && target.id !== 'search-box')
+        );
+        if (isOtherInput) return;
+
+        const searchInput = document.getElementById('search-input');
+        const searchFilter = searchInput ? searchInput.value.toLowerCase() : "";
+        const filtered = files.filter(f => {
+          const matchName = f.filename.toLowerCase().includes(searchFilter);
+          const matchPath = f.relativePath ? f.relativePath.toLowerCase().includes(searchFilter) : false;
+          return matchName || matchPath;
+        });
+
+        if (filtered.length === 0) return;
+        e.preventDefault();
+
+        const currentFile = files[activeFileIndex];
+        const currentFilteredIdx = filtered.findIndex(f => f.id === currentFile?.id);
+
+        let nextFilteredIdx = 0;
+        if (e.key === 'ArrowDown') {
+          if (currentFilteredIdx === -1) {
+            nextFilteredIdx = 0;
+          } else {
+            nextFilteredIdx = (currentFilteredIdx + 1) % filtered.length;
+          }
+        } else if (e.key === 'ArrowUp') {
+          if (currentFilteredIdx === -1) {
+            nextFilteredIdx = filtered.length - 1;
+          } else {
+            nextFilteredIdx = (currentFilteredIdx - 1 + filtered.length) % filtered.length;
+          }
+        }
+
+        const nextFile = filtered[nextFilteredIdx];
+        const realIdx = files.findIndex(f => f.id === nextFile.id);
+        if (realIdx !== -1) {
+          selectFile(realIdx);
+          const cardEl = document.getElementById('offline-file-' + nextFile.id);
+          if (cardEl) {
+            cardEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        }
       });
     }
 
+    // Recursively extract dropped items in offline viewer
+    async function extractFilesFromDataTransfer(items, fallbackFiles) {
+      const result = [];
+      if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
+        const queue = [];
+        for (let i = 0; i < items.length; i++) {
+          const entry = items[i].webkitGetAsEntry();
+          if (entry) queue.push({ entry, path: '' });
+        }
+
+        async function processEntry(entry, currentPath) {
+          if (!entry) return;
+          if (entry.isFile) {
+            await new Promise((resolve) => {
+              entry.file((file) => {
+                const fullRel = currentPath ? currentPath + '/' + file.name : (file.webkitRelativePath || file.name);
+                result.push({ file, relativePath: fullRel });
+                resolve();
+              }, () => resolve());
+            });
+          } else if (entry.isDirectory) {
+            const dirReader = entry.createReader();
+            const nextPath = currentPath ? currentPath + '/' + entry.name : entry.name;
+            const readBatch = async () => {
+              const batch = await new Promise((resolve) => {
+                dirReader.readEntries((entries) => resolve(entries || []), () => resolve([]));
+              });
+              if (batch && batch.length > 0) {
+                for (const child of batch) {
+                  await processEntry(child, nextPath);
+                }
+                await readBatch();
+              }
+            };
+            await readBatch();
+          }
+        }
+
+        for (const item of queue) {
+          await processEntry(item.entry, '');
+        }
+        return result;
+      }
+
+      if (fallbackFiles) {
+        for (let i = 0; i < fallbackFiles.length; i++) {
+          const f = fallbackFiles[i];
+          result.push({ file: f, relativePath: f.webkitRelativePath || f.name });
+        }
+      }
+      return result;
+    }
+
     // G-code parser helper inside offline browser
-    function parseGCodeLocal(filename, content, filesize) {
+    function parseGCodeLocal(filename, content, filesize, relativePath) {
       const lines = content.split(/\\r?\\n/);
       const segments = [];
       let currentPos = { x: 0, y: 0, z: 0 };
@@ -496,6 +617,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       return {
         id: Math.random().toString(36).substring(2, 9),
         filename,
+        relativePath,
         filesize,
         rawLines: lines,
         segments,
@@ -511,26 +633,44 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       };
     }
 
-    function handleUpload(fileList) {
+    function handleUploadFiles(fileList) {
       if(!fileList || fileList.length === 0) return;
-      const fileReaders = [];
-
+      const list = [];
       for(let i=0; i<fileList.length; i++) {
         const file = fileList[i];
+        list.push({ file: file, relativePath: file.webkitRelativePath || file.name });
+      }
+      handleUploadFileListWithPaths(list);
+    }
+
+    function handleUploadFileListWithPaths(fileWithPaths) {
+      if(!fileWithPaths || fileWithPaths.length === 0) return;
+      const ignored = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'pdf', 'zip', 'rar', '7z', 'exe', 'dll', 'stl', 'step', 'stp', 'obj', 'db', 'ini', 'ds_store']);
+      
+      const valid = fileWithPaths.filter(item => {
+        const name = item.file.name;
+        if (name.startsWith('.') || name.startsWith('Thumbs.db')) return false;
+        const ext = name.split('.').pop().toLowerCase();
+        return !ignored.has(ext);
+      });
+
+      const fileReaders = [];
+      for(let i=0; i<valid.length; i++) {
+        const item = valid[i];
         const p = new Promise((resolve) => {
           const r = new FileReader();
           r.onload = function(e) {
-            const parsed = parseGCodeLocal(file.name, e.target.result, file.size);
+            const parsed = parseGCodeLocal(item.file.name, e.target.result, item.file.size, item.relativePath);
             resolve(parsed);
           };
-          r.readAsText(file);
+          r.readAsText(item.file);
         });
         fileReaders.push(p);
       }
 
       Promise.all(fileReaders).then(newFiles => {
-        const existingNames = new Set(files.map(f => f.filename));
-        const filtered = newFiles.filter(f => !existingNames.has(f.filename));
+        const existingKeys = new Set(files.map(f => f.relativePath || f.filename));
+        const filtered = newFiles.filter(f => !existingKeys.has(f.relativePath || f.filename));
         if (filtered.length > 0) {
           files = [...files, ...filtered];
           renderFileList();
@@ -539,27 +679,29 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       });
     }
 
-    // Render mini thumbnail of G-code on a 44x44 canvas
+    // Render mini thumbnail of G-code on a 44x44 canvas with HiDPI and high contrast
     function renderMiniThumbnail(canvasId, file) {
       const thumbCanvas = document.getElementById(canvasId);
       if (!thumbCanvas) return;
       const tCtx = thumbCanvas.getContext('2d');
       if (!tCtx) return;
 
-      const w = 44;
-      const h = 44;
+      const dpr = window.devicePixelRatio || 1;
+      thumbCanvas.width = 44 * dpr;
+      thumbCanvas.height = 44 * dpr;
+      tCtx.setTransform(1, 0, 0, 1, 0, 0);
+      tCtx.scale(dpr, dpr);
 
-      // Clear
-      tCtx.fillStyle = '#020617'; // slate-950
-      tCtx.fillRect(0, 0, w, h);
+      // Dark background for contrast
+      tCtx.fillStyle = '#0f172a'; // slate-900
+      tCtx.fillRect(0, 0, 44, 44);
 
       if (!file || !file.segments || file.segments.length === 0) {
-        // Draw cross if file is empty
-        tCtx.strokeStyle = '#334155'; // slate-700
+        tCtx.strokeStyle = '#475569';
         tCtx.lineWidth = 1;
         tCtx.beginPath();
-        tCtx.moveTo(4, 4); tCtx.lineTo(w - 4, h - 4);
-        tCtx.moveTo(w - 4, 4); tCtx.lineTo(4, h - 4);
+        tCtx.moveTo(12, 12); tCtx.lineTo(32, 32);
+        tCtx.moveTo(32, 12); tCtx.lineTo(12, 32);
         tCtx.stroke();
         return;
       }
@@ -567,31 +709,50 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       const bbox = file.boundingBox;
       if (!bbox) return;
 
-      const scaleX = bbox.size.x > 0 ? (w - 8) / bbox.size.x : 1;
-      const scaleY = bbox.size.y > 0 ? (h - 8) / bbox.size.y : 1;
-      const scale = Math.min(scaleX, scaleY);
+      const size = bbox.size;
+      const maxDim = Math.max(size.x, size.y, 1);
+      const padding = 4;
+      const scale = (44 - padding * 2) / maxDim;
 
-      tCtx.strokeStyle = '#6366f1'; // indigo-500
-      tCtx.lineWidth = 1;
-      tCtx.beginPath();
+      const offsetX = padding - bbox.min.x * scale + (maxDim - size.x) * scale / 2;
+      const offsetY = padding - bbox.min.y * scale + (maxDim - size.y) * scale / 2;
 
-      let isFirst = true;
       const cuts = file.segments.filter(s => s.type === 'cut').slice(0, 150);
-      const segmentsToDraw = cuts.length > 0 ? cuts : file.segments.slice(0, 100);
 
-      segmentsToDraw.forEach(seg => {
-        const x1 = 4 + (seg.start.x - bbox.min.x) * scale;
-        const y1 = h - 4 - (seg.start.y - bbox.min.y) * scale;
-        const x2 = 4 + (seg.end.x - bbox.min.x) * scale;
-        const y2 = h - 4 - (seg.end.y - bbox.min.y) * scale;
+      tCtx.lineWidth = 1.3;
+      tCtx.lineCap = 'round';
+      tCtx.lineJoin = 'round';
 
-        if (isFirst) {
-          tCtx.moveTo(x1, y1);
-          isFirst = false;
+      if (cuts.length > 0) {
+        tCtx.strokeStyle = '#818cf8'; // Vibrant Indigo
+        tCtx.beginPath();
+        tCtx.moveTo(
+          cuts[0].start.x * scale + offsetX,
+          44 - (cuts[0].start.y * scale + offsetY)
+        );
+        for (let i = 0; i < cuts.length; i++) {
+          tCtx.lineTo(
+            cuts[i].end.x * scale + offsetX,
+            44 - (cuts[i].end.y * scale + offsetY)
+          );
         }
-        tCtx.lineTo(x2, y2);
-      });
-      tCtx.stroke();
+        tCtx.stroke();
+      } else if (file.segments.length > 0) {
+        const travels = file.segments.slice(0, 100);
+        tCtx.strokeStyle = '#f43f5e'; // Bright Rose for travel
+        tCtx.beginPath();
+        tCtx.moveTo(
+          travels[0].start.x * scale + offsetX,
+          44 - (travels[0].start.y * scale + offsetY)
+        );
+        for (let i = 0; i < travels.length; i++) {
+          tCtx.lineTo(
+            travels[i].end.x * scale + offsetX,
+            44 - (travels[i].end.y * scale + offsetY)
+          );
+        }
+        tCtx.stroke();
+      }
     }
 
     // Render list of loaded NCP files
@@ -599,7 +760,12 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       const listContainer = document.getElementById('file-list');
       listContainer.innerHTML = "";
       
-      const filtered = files.filter(f => f.filename.toLowerCase().includes(searchFilter.toLowerCase()));
+      const search = searchFilter.toLowerCase();
+      const filtered = files.filter(f => {
+        const matchName = f.filename.toLowerCase().includes(search);
+        const matchPath = f.relativePath ? f.relativePath.toLowerCase().includes(search) : false;
+        return matchName || matchPath;
+      });
       document.getElementById('files-counter').innerText = files.length + " pliki";
 
       if (filtered.length === 0) {
@@ -612,6 +778,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         const realIdx = files.findIndex(f => f.id === file.id);
 
         const card = document.createElement('div');
+        card.id = "offline-file-" + file.id;
         card.className = \`group flex items-center gap-3 p-2.5 rounded-lg border cursor-pointer transition-all \${
           isSelected ? 'bg-indigo-600/10 border-indigo-500/80 shadow-md' : 'bg-slate-950/40 border-slate-800 hover:bg-slate-800/40'
         }\`;
@@ -621,6 +788,9 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         // Thumbnail generator canvas with escapeHtml protection for filenames
         const sizeBytes = (file.filesize / 1024).toFixed(1) + " KB";
         const escapedFilename = escapeHtml(file.filename);
+        const subDirPath = file.relativePath && file.relativePath.includes('/')
+          ? file.relativePath.substring(0, file.relativePath.lastIndexOf('/'))
+          : null;
 
         card.innerHTML = \`
           <div class="w-11 h-11 shrink-0 rounded border border-slate-800 bg-slate-950 flex items-center justify-center overflow-hidden relative">
@@ -628,8 +798,13 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
           </div>
           <div class="flex-1 min-w-0">
             <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-slate-200 truncate pr-2" title="\${escapedFilename}">\${escapedFilename}</span>
+              <span class="text-xs font-semibold text-slate-200 truncate pr-2" title="\${escapeHtml(file.relativePath || file.filename)}">\${escapedFilename}</span>
             </div>
+            \${subDirPath ? \`
+              <div class="text-[9px] text-indigo-400 font-mono truncate mt-0.5" title="Folder: \${escapeHtml(subDirPath)}">
+                📁 \${escapeHtml(subDirPath)}
+              </div>
+            \` : ''}
             <div class="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
               <span>\${sizeBytes}</span>
               <span>\${file.segments.length} komend</span>
@@ -695,26 +870,23 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     }
 
     function clearAllFiles() {
-      if(confirm('Wyczyścić wszystkie pliki?')) {
-        files = [];
-        activeFileIndex = -1;
-        activeSegmentIndex = 0;
-        isPlaying = false;
-        const activeFnEl = document.getElementById('active-filename');
-        if (activeFnEl) activeFnEl.innerText = "brak pliku";
-        renderFileList();
-        renderGCodeViewer();
-        renderStats();
-      }
+      files = [];
+      activeFileIndex = -1;
+      activeSegmentIndex = 0;
+      isPlaying = false;
+      const activeFnEl = document.getElementById('active-filename');
+      if (activeFnEl) activeFnEl.innerText = "brak pliku";
+      renderFileList();
+      renderGCodeViewer();
+      renderStats();
     }
 
     function resizeCanvas() {
       if(!canvas) return;
       const rect = canvas.parentNode.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      if (ctx) ctx.scale(dpr, dpr);
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
     }
 
     function autoFitView(targetYaw = 0, targetPitch = 0) {
@@ -831,8 +1003,12 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
     function renderCanvas() {
       if (!canvas || !ctx) return;
-      const width = canvas.width / (window.devicePixelRatio || 1);
-      const height = canvas.height / (window.devicePixelRatio || 1);
+      const dpr = window.devicePixelRatio || 1;
+      const width = canvas.width / dpr;
+      const height = canvas.height / dpr;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
 
       // Clear dark bg
       ctx.fillStyle = "#0f172a";
@@ -876,7 +1052,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
       // 1. Draw grid (Z=0)
       if (showGrid) {
-        ctx.strokeStyle = "rgba(51, 65, 85, 0.4)";
+        ctx.strokeStyle = "rgba(71, 85, 105, 0.4)";
         ctx.lineWidth = 1;
         const spacing = 10;
         const size = Math.max(Math.ceil(bbox.size.x / 10), Math.ceil(bbox.size.y / 10), 5) * 10 + 20;
@@ -948,13 +1124,66 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         ctx.setLineDash([]);
       }
 
-      // 3. Draw toolpaths
+      // 3. Draw coordinate axes & Zero Point at (0, 0, 0)
+      const origin2d = project({ x: 0, y: 0, z: 0 });
+      const isOriginOnScreen = origin2d.x > -50 && origin2d.x < width + 50 && origin2d.y > -50 && origin2d.y < height + 50;
+      if (isOriginOnScreen) {
+        const axisLen = 20;
+        const axisX = project({ x: axisLen, y: 0, z: 0 });
+        const axisY = project({ x: 0, y: axisLen, z: 0 });
+        const axisZ = project({ x: 0, y: 0, z: axisLen });
+
+        // X Axis (Red)
+        ctx.beginPath();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2;
+        ctx.moveTo(origin2d.x, origin2d.y);
+        ctx.lineTo(axisX.x, axisX.y);
+        ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('X', axisX.x + 4, axisX.y + 3);
+
+        // Y Axis (Green)
+        ctx.beginPath();
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 2;
+        ctx.moveTo(origin2d.x, origin2d.y);
+        ctx.lineTo(axisY.x, axisY.y);
+        ctx.stroke();
+        ctx.fillStyle = '#10b981';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('Y', axisY.x + 4, axisY.y + 3);
+
+        // Z Axis (Blue)
+        ctx.beginPath();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.moveTo(origin2d.x, origin2d.y);
+        ctx.lineTo(axisZ.x, axisZ.y);
+        ctx.stroke();
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText('Z', axisZ.x + 4, axisZ.y - 2);
+
+        // Center zero dot
+        ctx.beginPath();
+        ctx.fillStyle = '#ffffff';
+        ctx.arc(origin2d.x, origin2d.y, 3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+
+      // 4. Draw toolpaths with high contrast and smooth lines
       const segments = file.segments;
-      const idx = Math.min(activeSegmentIndex, segments.length - 1);
+      const activeIdx = Math.min(activeSegmentIndex, segments.length - 1);
+      const isSimulating = isPlaying || activeIdx > 0;
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
 
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        const isPast = i <= idx;
+        const isPast = i <= activeIdx;
         let draw = false;
         if (seg.type === 'cut' && showCut) draw = true;
         if (seg.type === 'travel' && showTravel) draw = true;
@@ -969,25 +1198,34 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         ctx.lineTo(pEnd.x, pEnd.y);
 
         if (seg.type === 'cut') {
-          if (isPast) {
-            ctx.strokeStyle = '#06b6d4';
-            ctx.lineWidth = 2.2;
+          if (isSimulating) {
+            if (isPast) {
+              ctx.strokeStyle = '#06b6d4'; // High-vis cyan for milled cut
+              ctx.lineWidth = 2.2;
+            } else {
+              ctx.strokeStyle = 'rgba(99, 102, 241, 0.45)'; // Semi-translucent for upcoming cut
+              ctx.lineWidth = 1.4;
+            }
           } else {
-            ctx.strokeStyle = 'rgba(99, 102, 241, 0.35)';
-            ctx.lineWidth = 1.2;
+            // Full static view - vibrant solid indigo
+            ctx.strokeStyle = '#818cf8';
+            ctx.lineWidth = 2.0;
           }
         } else {
-          ctx.lineWidth = 1;
-          ctx.strokeStyle = isPast ? 'rgba(239, 68, 68, 0.4)' : 'rgba(244, 63, 94, 0.25)';
-          ctx.setLineDash([3, 3]);
+          // Rapid travel (G0)
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = (isPast && isSimulating)
+            ? 'rgba(239, 68, 68, 0.4)'
+            : 'rgba(244, 63, 94, 0.6)'; // Bright clear rose
+          ctx.setLineDash([4, 4]);
         }
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // 4. Draw active milling tool
+      // 5. Draw active milling tool
       if (showTool && segments.length > 0) {
-        const activeSeg = segments[idx] || segments[0];
+        const activeSeg = segments[activeIdx] || segments[0];
         const toolPos = activeSeg.end;
         const pTool = project(toolPos);
 
@@ -1007,14 +1245,16 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
         // Update Position Readout HUD
         const hud = document.getElementById('position-hud');
-        hud.classList.remove('hidden');
-        hud.innerHTML = \`
-          <div class="text-xs text-indigo-400 font-bold border-b border-slate-800 pb-1 mb-1 font-sans">Pozycja osi</div>
-          <div>X: <span class="text-white font-bold">\${toolPos.x.toFixed(3)}</span> mm</div>
-          <div>Y: <span class="text-white font-bold">\${toolPos.y.toFixed(3)}</span> mm</div>
-          <div>Z: <span class="text-white font-bold">\${toolPos.z.toFixed(3)}</span> mm</div>
-          <div class="text-slate-400 text-[10px] border-t border-slate-800 pt-1 mt-1 font-sans">Posuw: \${activeSeg.feedrate} mm/min (\${activeSeg.command})</div>
-        \`;
+        if (hud) {
+          hud.classList.remove('hidden');
+          hud.innerHTML = \`
+            <div class="text-xs text-indigo-400 font-bold border-b border-slate-800 pb-1 mb-1 font-sans">Pozycja osi</div>
+            <div>X: <span class="text-white font-bold">\${toolPos.x.toFixed(3)}</span> mm</div>
+            <div>Y: <span class="text-white font-bold">\${toolPos.y.toFixed(3)}</span> mm</div>
+            <div>Z: <span class="text-white font-bold">\${toolPos.z.toFixed(3)}</span> mm</div>
+            <div class="text-slate-400 text-[10px] border-t border-slate-800 pt-1 mt-1 font-sans">Posuw: \${activeSeg.feedrate} mm/min (\${activeSeg.command})</div>
+          \`;
+        }
       }
     }
 

@@ -76,7 +76,7 @@ export default function App() {
           <div>
             <h1 className="text-md font-bold tracking-tight text-white flex items-center gap-2">
               NCP CNC Toolpath Viewer
-              <span class="text-[10px] bg-indigo-950 text-indigo-400 font-bold border border-indigo-900 px-2 py-0.5 rounded-full uppercase">
+              <span className="text-[10px] bg-indigo-950 text-indigo-400 font-bold border border-indigo-900 px-2 py-0.5 rounded-full uppercase">
                 v1.2.0
               </span>
             </h1>
@@ -173,6 +173,7 @@ export default function App() {
               <div className="space-y-2 mt-2">
                 <h4 className="font-semibold text-slate-200 text-xs">🎮 Sterowanie wizualizacją 2D:</h4>
                 <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-400">
+                  <li><strong>Przełączanie plików (Klawiatura):</strong> Użyj klawiszy strzałek <strong>↑ (w górę)</strong> oraz <strong>↓ (w dół)</strong> na klawiaturze, aby błyskawicznie przeskakiwać między kolejnymi plikami w katalogu.</li>
                   <li><strong>Przesuwanie (Panowanie):</strong> Kliknij lewym przyciskiem myszy na polu podglądu i po prostu przeciągaj, aby przemieścić rysunek.</li>
                   <li><strong>Skalowanie (Zoom):</strong> Użyj rolki (scrolla) myszy, aby przybliżyć lub oddalić model.</li>
                   <li><strong>Dopasowanie widoku:</strong> Kliknij dwukrotnie lewym przyciskiem myszy na płótnie podglądu lub kliknij przycisk <strong>Wyśrodkuj widok</strong>, aby automatycznie dopasować widok do okna.</li>

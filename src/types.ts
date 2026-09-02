@@ -28,6 +28,7 @@ export interface BoundingBox {
 export interface ParsedGCode {
   id: string; // unique ID for state management
   filename: string;
+  relativePath?: string; // relative path/folder when loaded from directory
   filesize: number; // in bytes
   rawLines: string[];
   segments: ToolpathSegment[];

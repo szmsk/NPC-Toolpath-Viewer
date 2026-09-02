@@ -17,7 +17,8 @@ export function parseGCode(
   filename: string,
   content: string,
   filesize: number,
-  settings: MachineSettings
+  settings: MachineSettings,
+  relativePath?: string
 ): ParsedGCode {
   const lines = content.split(/\r?\n/);
   const segments: ToolpathSegment[] = [];
@@ -290,6 +291,7 @@ export function parseGCode(
   return {
     id: generateId(),
     filename,
+    relativePath,
     filesize,
     rawLines: lines,
     segments,
