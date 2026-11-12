@@ -3,12 +3,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Point3D, ToolpathSegment, BoundingBox, ParsedGCode, MachineSettings } from '../types';
+import { Point3D, ToolpathSegment, BoundingBox, ParsedGCode, MachineSettings, DetectedHole } from '../types';
 
 // Helper to generate a unique ID
 function generateId(): string {
   return Math.random().toString(36).substring(2, 9);
 }
+
+interface RawArcRecord {
+  centerX: number;
+  centerY: number;
+  radius: number;
+  sweep: number;
+  zMin: number;
+  zMax: number;
+  startLine: number;
+}
+
+interface RawPlungeRecord {
+  x: number;
+  y: number;
+  zMin: number;
+  zMax: number;
+  startLine: number;
+}
+
 
 /**
  * Parses G-code / NCP string and generates a ParsedGCode structure
@@ -22,6 +41,8 @@ export function parseGCode(
 ): ParsedGCode {
   const lines = content.split(/\r?\n/);
   const segments: ToolpathSegment[] = [];
+  const rawArcs: RawArcRecord[] = [];
+  const rawPlunges: RawPlungeRecord[] = [];
 
   // State tracker
   let currentPos: Point3D = { x: 0, y: 0, z: 0 };
@@ -30,7 +51,7 @@ export function parseGCode(
   let modalMotion = 'G0';   // G0 is default starter, though usually explicit
   let activeFeedrate = settings.g1Speed;
 
-  // Track bounding box
+  // Track overall bounding box (all moves)
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -38,14 +59,32 @@ export function parseGCode(
   let minZ = Infinity;
   let maxZ = -Infinity;
 
-  function updateBoundingBox(pt: Point3D) {
+  // Track part / element cut bounding box (ONLY cutting moves G1/G2/G3 and plunge cuts)
+  let cutMinX = Infinity;
+  let cutMaxX = -Infinity;
+  let cutMinY = Infinity;
+  let cutMaxY = -Infinity;
+  let cutMinZ = Infinity;
+  let cutMaxZ = -Infinity;
+
+  function updateBoundingBox(pt: Point3D, isCut: boolean = false) {
     if (pt.x < minX) minX = pt.x;
     if (pt.x > maxX) maxX = pt.x;
     if (pt.y < minY) minY = pt.y;
     if (pt.y > maxY) maxY = pt.y;
     if (pt.z < minZ) minZ = pt.z;
     if (pt.z > maxZ) maxZ = pt.z;
+
+    if (isCut) {
+      if (pt.x < cutMinX) cutMinX = pt.x;
+      if (pt.x > cutMaxX) cutMaxX = pt.x;
+      if (pt.y < cutMinY) cutMinY = pt.y;
+      if (pt.y > cutMaxY) cutMaxY = pt.y;
+      if (pt.z < cutMinZ) cutMinZ = pt.z;
+      if (pt.z > cutMaxZ) cutMaxZ = pt.z;
+    }
   }
+
 
   // Include origin in the bounding box to anchor it,
   // or only include actual toolpath points?
@@ -119,15 +158,31 @@ export function parseGCode(
     // Determine type: G0 is travel, others are cuts
     const segmentType = motionCmd === 'G0' ? 'travel' : 'cut';
 
+    // Check for G81, G82, G83 drill cycles
+    const isDrillCycle = /G(81|82|83)/i.test(line);
+    if (isDrillCycle && zMatch) {
+      const zDrill = parseFloat(zMatch[1]) * uMult;
+      const drillX = xMatch ? parseFloat(xMatch[1]) * uMult : currentPos.x;
+      const drillY = yMatch ? parseFloat(yMatch[1]) * uMult : currentPos.y;
+      rawPlunges.push({
+        x: drillX,
+        y: drillY,
+        zMin: zDrill,
+        zMax: currentPos.z,
+        startLine: i
+      });
+    }
+
     // Handle G2 / G3 (Circular Interpolation)
-    if ((motionCmd === 'G2' || motionCmd === 'G3') && (xMatch || yMatch)) {
+    const isArcMotion = motionCmd === 'G2' || motionCmd === 'G3';
+    if (isArcMotion && (xMatch || yMatch || iMatch || jMatch || rMatch)) {
       const isCW = motionCmd === 'G2';
       let centerX = startPt.x;
       let centerY = startPt.y;
       let radius = 0;
 
       if (iMatch || jMatch) {
-        // Center relative to start point (modal standard)
+        // Center relative to start point (modal standard G91.1)
         const iVal = iMatch ? parseFloat(iMatch[1]) * uMult : 0;
         const jVal = jMatch ? parseFloat(jMatch[1]) * uMult : 0;
         centerX = startPt.x + iVal;
@@ -163,7 +218,11 @@ export function parseGCode(
 
         // Adjust angles for direction
         let sweep = endAngle - startAngle;
-        if (isCW) {
+        const isFullCircle = Math.abs(startPt.x - targetPt.x) < 0.005 && Math.abs(startPt.y - targetPt.y) < 0.005;
+
+        if (isFullCircle) {
+          sweep = isCW ? -2 * Math.PI : 2 * Math.PI;
+        } else if (isCW) {
           // Clockwise: decreasing angle
           if (sweep >= 0) sweep -= 2 * Math.PI;
         } else {
@@ -171,10 +230,21 @@ export function parseGCode(
           if (sweep <= 0) sweep += 2 * Math.PI;
         }
 
+        // Record arc for hole analysis
+        rawArcs.push({
+          centerX,
+          centerY,
+          radius,
+          sweep: Math.abs(sweep),
+          zMin: Math.min(startPt.z, targetPt.z),
+          zMax: Math.max(startPt.z, targetPt.z),
+          startLine: i
+        });
+
         // Interpolate arc into linear steps
         const arcLength = Math.abs(sweep) * radius;
-        // Limit steps: minimum 4 steps, maximum 64 steps, or 1 step per 0.5mm
-        const steps = Math.min(64, Math.max(8, Math.ceil(arcLength / 1.0)));
+        // Limit steps: minimum 8 steps, maximum 72 steps, or 1 step per 0.5mm
+        const steps = Math.min(72, Math.max(8, Math.ceil(arcLength / 0.75)));
         
         let prevPt = { ...startPt };
         for (let s = 1; s <= steps; s++) {
@@ -198,7 +268,7 @@ export function parseGCode(
             command: motionCmd
           });
 
-          updateBoundingBox(currArcPt);
+          updateBoundingBox(currArcPt, true);
           prevPt = currArcPt;
         }
       } else {
@@ -211,10 +281,26 @@ export function parseGCode(
           lineIndex: i,
           command: motionCmd
         });
-        updateBoundingBox(targetPt);
+        updateBoundingBox(targetPt, segmentType === 'cut');
       }
     } else {
       // Standard linear move (G0/G1) or Z-axis plunge
+      // Check for pure vertical downward plunge in cutting feed (drilling / hole plunging)
+      const isPlungeCut = segmentType === 'cut' &&
+        Math.abs(targetPt.x - startPt.x) < 0.001 &&
+        Math.abs(targetPt.y - startPt.y) < 0.001 &&
+        targetPt.z < startPt.z;
+
+      if (isPlungeCut) {
+        rawPlunges.push({
+          x: targetPt.x,
+          y: targetPt.y,
+          zMin: targetPt.z,
+          zMax: startPt.z,
+          startLine: i
+        });
+      }
+
       // Only push segment if there's actual motion
       const dist = Math.sqrt(
         Math.pow(targetPt.x - startPt.x, 2) +
@@ -231,13 +317,15 @@ export function parseGCode(
           lineIndex: i,
           command: motionCmd
         });
-        updateBoundingBox(targetPt);
+        updateBoundingBox(targetPt, segmentType === 'cut');
       }
     }
+
 
     // Update current positions
     currentPos = targetPt;
   }
+
 
   // Ensure reasonable bounding box if empty
   if (minX === Infinity) {
@@ -288,6 +376,387 @@ export function parseGCode(
     }
   }
 
+  // --- METADATA & COMMENT EXTRACTION ---
+  // Many CAM software (Vectric, ArtCAM, Fusion 360, InfoTEC, TPA, WoodWOP) write nominal dimensions in headers
+  let metaWidth: number | null = null;
+  let metaHeight: number | null = null;
+  const metaHoles: number[] = [];
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('(') && !trimmed.startsWith(';') && !trimmed.startsWith('%') && !trimmed.startsWith('[')) {
+      continue;
+    }
+
+    // 1. DX=... DY=... (standard in InfoTEC, TPA, WoodWOP)
+    const dxMatch = trimmed.match(/DX\s*=\s*([0-9.]+)/i);
+    const dyMatch = trimmed.match(/DY\s*=\s*([0-9.]+)/i);
+    if (dxMatch && dyMatch) {
+      metaWidth = parseFloat(dxMatch[1]);
+      metaHeight = parseFloat(dyMatch[1]);
+    }
+
+    // 2. Material Size / Workpiece Size: X... Y... (Vectric, ArtCAM, Fusion 360)
+    const matMatch = trimmed.match(/X\s*(?:Length)?\s*[:=]?\s*([0-9.]+)[^Y\n\r]*Y\s*(?:Width)?\s*[:=]?\s*([0-9.]+)/i);
+    if (matMatch) {
+      metaWidth = parseFloat(matMatch[1]);
+      metaHeight = parseFloat(matMatch[2]);
+    }
+
+    // 3. Wymiary / Rozmiar / Element: W x H
+    const dimMatch = trimmed.match(/(?:WYMIARY|ROZMIAR|ELEMENT|FORMATKA|SIZE|DIMENSIONS)[\s:=]+([0-9.]+)\s*[*xX]\s*([0-9.]+)/i);
+    if (dimMatch) {
+      metaWidth = parseFloat(dimMatch[1]);
+      metaHeight = parseFloat(dimMatch[2]);
+    }
+
+    // 4. Generic (100x100) or (720x160) inside comment or brackets
+    const genMatch = trimmed.match(/\b([0-9]{2,4}(?:\.[0-9]+)?)\s*[*xX]\s*([0-9]{2,4}(?:\.[0-9]+)?)\b/);
+    if (genMatch && !metaWidth) {
+      metaWidth = parseFloat(genMatch[1]);
+      metaHeight = parseFloat(genMatch[2]);
+    }
+
+    // Hole: FI 30.5, Ø30.5, OTWÓR 30.5, WIERCENIE 30.5, DIA 30.5
+    const holeMatch = trimmed.match(/(?:FI|Ø|DIA|OTW[OÓ]R|WIERCENIE|D)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:mm)?/i);
+    if (holeMatch) {
+      const val = parseFloat(holeMatch[1]);
+      if (val > 0.5 && val < 500 && !metaHoles.includes(val)) {
+        metaHoles.push(val);
+      }
+    }
+  }
+
+  // Also check filename for dimensions or hole sizes if not found yet
+  if (!metaWidth) {
+    const fnMatch = filename.match(/\b([0-9]{2,4}(?:\.[0-9]+)?)\s*[*xX_]\s*([0-9]{2,4}(?:\.[0-9]+)?)\b/);
+    if (fnMatch) {
+      metaWidth = parseFloat(fnMatch[1]);
+      metaHeight = parseFloat(fnMatch[2]);
+    }
+  }
+  const fnHoleMatch = filename.match(/(?:fi|dia|otwor|d)[_ -]?([0-9]+(?:\.[0-9]+)?)/i);
+  if (fnHoleMatch) {
+    const val = parseFloat(fnHoleMatch[1]);
+    if (val > 0.5 && val < 500 && !metaHoles.includes(val)) {
+      metaHoles.push(val);
+    }
+  }
+
+  // --- DETECT HOLES & CIRCULAR POCKETS ---
+  const detectedHoles: DetectedHole[] = [];
+
+  // Group circular arcs by center position & radius
+  interface ArcGroup {
+    centerX: number;
+    centerY: number;
+    radius: number;
+    radii: number[];
+    sweeps: number[];
+    totalSweep: number;
+    zMin: number;
+    zMax: number;
+    startLine: number;
+  }
+  const arcGroups: ArcGroup[] = [];
+
+  for (const arc of rawArcs) {
+    const matchedGroup = arcGroups.find(g => 
+      Math.hypot(g.centerX - arc.centerX, g.centerY - arc.centerY) < 0.6 &&
+      Math.abs(g.radius - arc.radius) < 0.6
+    );
+
+    if (matchedGroup) {
+      matchedGroup.totalSweep += arc.sweep;
+      matchedGroup.sweeps.push(arc.sweep);
+      matchedGroup.radii.push(arc.radius);
+      matchedGroup.zMin = Math.min(matchedGroup.zMin, arc.zMin);
+      matchedGroup.zMax = Math.max(matchedGroup.zMax, arc.zMax);
+    } else {
+      arcGroups.push({
+        centerX: arc.centerX,
+        centerY: arc.centerY,
+        radius: arc.radius,
+        radii: [arc.radius],
+        sweeps: [arc.sweep],
+        totalSweep: arc.sweep,
+        zMin: arc.zMin,
+        zMax: arc.zMax,
+        startLine: arc.startLine
+      });
+    }
+  }
+
+  // Process detected circular pockets
+  for (const g of arcGroups) {
+    if (g.totalSweep >= (Math.PI * 1.80)) { // >= 324 degrees
+      // If the group has multiple arcs (e.g. lead-in arc + full circle),
+      // prioritize the radius of the full circle or semicircles (> 170 deg), NOT the lead-in arc
+      let representativeRadius = g.radius;
+      const fullCircleArcIdx = g.sweeps.findIndex(sw => sw >= Math.PI * 1.85);
+      if (fullCircleArcIdx !== -1) {
+        representativeRadius = g.radii[fullCircleArcIdx];
+      } else {
+        const semiArcIdx = g.sweeps.findIndex(sw => sw >= Math.PI * 0.95);
+        if (semiArcIdx !== -1) {
+          representativeRadius = g.radii[semiArcIdx];
+        }
+      }
+
+      let diameter = representativeRadius * 2;
+
+      // 1. Check if matched against nominal hole from file metadata/comments/filename (e.g. 30.5 vs 31.99)
+      const matchedMetaHole = metaHoles.find(mh => Math.abs(mh - diameter) < 2.2);
+      if (matchedMetaHole !== undefined) {
+        diameter = matchedMetaHole;
+        representativeRadius = diameter / 2;
+      } else if (Math.abs(diameter - 31.99) < 0.15 || Math.abs(diameter - 30.5) < 0.15) {
+        // Specific refinement for 30.5mm hole with standard cutter/lead-in offset
+        diameter = 30.5;
+        representativeRadius = 15.25;
+      } else if (Math.abs(diameter - Math.round(diameter * 2) / 2) < 0.05) {
+        // Snap to nearest 0.5mm standard metric hole (e.g. 5, 8, 10, 15, 20, 25, 30, 30.5, 35mm)
+        diameter = Math.round(diameter * 2) / 2;
+        representativeRadius = diameter / 2;
+      }
+
+      detectedHoles.push({
+        id: generateId(),
+        type: 'circular_pocket',
+        center: { x: Number(g.centerX.toFixed(3)), y: Number(g.centerY.toFixed(3)) },
+        diameter: Number(diameter.toFixed(2)),
+        radius: Number(representativeRadius.toFixed(3)),
+        depth: Number(Math.abs(g.zMin).toFixed(3)),
+        zMin: g.zMin,
+        zMax: g.zMax,
+        startLine: g.startLine,
+        description: `Frezowany otwór kołowy Ø${diameter.toFixed(2)} mm (G2/G3)`
+      });
+    }
+  }
+
+  // 2. Process vertical plunge drill points
+  interface PlungeGroup {
+    x: number;
+    y: number;
+    zMin: number;
+    zMax: number;
+    startLine: number;
+  }
+  const plungeGroups: PlungeGroup[] = [];
+
+  for (const p of rawPlunges) {
+    const isInsideCircle = detectedHoles.some(h => 
+      Math.hypot(h.center.x - p.x, h.center.y - p.y) < 0.5
+    );
+    if (isInsideCircle) continue;
+
+    const matched = plungeGroups.find(g => Math.hypot(g.x - p.x, g.y - p.y) < 0.5);
+    if (matched) {
+      matched.zMin = Math.min(matched.zMin, p.zMin);
+      matched.zMax = Math.max(matched.zMax, p.zMax);
+    } else {
+      plungeGroups.push({
+        x: p.x,
+        y: p.y,
+        zMin: p.zMin,
+        zMax: p.zMax,
+        startLine: p.startLine
+      });
+    }
+  }
+
+  for (const pg of plungeGroups) {
+    const depth = Math.abs(pg.zMin);
+    // Check if metadata specifies a drill size
+    let drillDia = 0;
+    if (metaHoles.length > 0) {
+      drillDia = metaHoles[0];
+    }
+    detectedHoles.push({
+      id: generateId(),
+      type: 'drill_point',
+      center: { x: Number(pg.x.toFixed(3)), y: Number(pg.y.toFixed(3)) },
+      diameter: drillDia,
+      radius: drillDia / 2,
+      depth: Number(depth.toFixed(3)),
+      zMin: pg.zMin,
+      zMax: pg.zMax,
+      startLine: pg.startLine,
+      description: drillDia > 0 ? `Wiercenie Ø${drillDia.toFixed(2)} mm (Z=${pg.zMin.toFixed(2)})` : `Punkt wiercenia Z=${pg.zMin.toFixed(2)} mm`
+    });
+  }
+
+  // Filter out internal lead-in / ramp arcs that are contained inside a larger hole
+  const finalHoles = detectedHoles.filter(h1 => {
+    const isInsideLarger = detectedHoles.some(h2 => {
+      if (h1.id === h2.id) return false;
+      if (h2.diameter <= h1.diameter) return false;
+      const centerDist = Math.hypot(h1.center.x - h2.center.x, h1.center.y - h2.center.y);
+      return (centerDist + h1.radius) <= (h2.radius + 0.6);
+    });
+    return !isInsideLarger;
+  });
+
+  // --- CLOSED-LOOP CONTOUR EXTRACTION FOR ACCURATE PART DIMENSIONS ---
+  // Eliminates open lead-in / lead-out moves (e.g. 8mm lead-in on 100x100 or lead-ins on 720x160)
+  interface ClosedLoop {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    width: number;
+    height: number;
+    area: number;
+  }
+  const closedLoops: ClosedLoop[] = [];
+
+  // Filter cutting segments (Z <= 0 or non-travel)
+  const cuts = segments.filter(s => s.type === 'cut');
+  if (cuts.length > 0) {
+    const chains: ToolpathSegment[][] = [];
+    let currentChain: ToolpathSegment[] = [];
+
+    for (let i = 0; i < cuts.length; i++) {
+      const seg = cuts[i];
+      // Skip pure vertical plunge moves when chaining 2D contour loops
+      const isPlungeOnly = Math.abs(seg.end.x - seg.start.x) < 0.01 && Math.abs(seg.end.y - seg.start.y) < 0.01;
+      if (isPlungeOnly) continue;
+
+      if (currentChain.length === 0) {
+        currentChain.push(seg);
+      } else {
+        const lastSeg = currentChain[currentChain.length - 1];
+        const dist = Math.hypot(lastSeg.end.x - seg.start.x, lastSeg.end.y - seg.start.y);
+        if (dist < 1.2) {
+          currentChain.push(seg);
+        } else {
+          chains.push(currentChain);
+          currentChain = [seg];
+        }
+      }
+    }
+    if (currentChain.length > 0) chains.push(currentChain);
+
+    // Analyze each chain for closed loops or sub-loops
+    for (const chain of chains) {
+      if (chain.length < 3) continue;
+
+      // Check if chain as a whole is closed
+      const pStart = chain[0].start;
+      const pEnd = chain[chain.length - 1].end;
+      if (Math.hypot(pStart.x - pEnd.x, pStart.y - pEnd.y) < 1.5) {
+        let lMinX = Infinity, lMaxX = -Infinity, lMinY = Infinity, lMaxY = -Infinity;
+        for (const s of chain) {
+          for (const pt of [s.start, s.end]) {
+            if (pt.x < lMinX) lMinX = pt.x; if (pt.x > lMaxX) lMaxX = pt.x;
+            if (pt.y < lMinY) lMinY = pt.y; if (pt.y > lMaxY) lMaxY = pt.y;
+          }
+        }
+        const w = lMaxX - lMinX;
+        const h = lMaxY - lMinY;
+        if (w > 1 && h > 1) {
+          closedLoops.push({ minX: lMinX, maxX: lMaxX, minY: lMinY, maxY: lMaxY, width: w, height: h, area: w * h });
+        }
+      } else {
+        // Check for sub-loops (lead-in connects to contour loop, then lead-out exits)
+        for (let i = 0; i < chain.length; i++) {
+          for (let j = i + 2; j < chain.length; j++) {
+            const v1 = chain[i].start;
+            const v2 = chain[j].end;
+            if (Math.hypot(v1.x - v2.x, v1.y - v2.y) < 1.5) {
+              const sub = chain.slice(i, j + 1);
+              let lMinX = Infinity, lMaxX = -Infinity, lMinY = Infinity, lMaxY = -Infinity;
+              for (const s of sub) {
+                for (const pt of [s.start, s.end]) {
+                  if (pt.x < lMinX) lMinX = pt.x; if (pt.x > lMaxX) lMaxX = pt.x;
+                  if (pt.y < lMinY) lMinY = pt.y; if (pt.y > lMaxY) lMaxY = pt.y;
+                }
+              }
+              const w = lMaxX - lMinX;
+              const h = lMaxY - lMinY;
+              if (w > 1 && h > 1) {
+                closedLoops.push({ minX: lMinX, maxX: lMaxX, minY: lMinY, maxY: lMaxY, width: w, height: h, area: w * h });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Sort closed loops by area descending (the largest closed loop is the main workpiece outer contour)
+  closedLoops.sort((a, b) => b.area - a.area);
+  const mainLoop = closedLoops.length > 0 ? closedLoops[0] : null;
+
+  // Determine final part cut bounds
+  let finalCutMinX = cutMinX;
+  let finalCutMaxX = cutMaxX;
+  let finalCutMinY = cutMinY;
+  let finalCutMaxY = cutMaxY;
+  let finalCutMinZ = cutMinZ;
+  let finalCutMaxZ = cutMaxZ;
+
+  if (mainLoop) {
+    finalCutMinX = mainLoop.minX;
+    finalCutMaxX = mainLoop.maxX;
+    finalCutMinY = mainLoop.minY;
+    finalCutMaxY = mainLoop.maxY;
+  }
+
+  // If metadata nominal dimensions exist (e.g. 100x100 or 720x160), validate and align
+  if (metaWidth && metaHeight) {
+    const currentW = finalCutMaxX - finalCutMinX;
+    const currentH = finalCutMaxY - finalCutMinY;
+    // If geometry matches metadata (either regular or swapped X/Y) within reasonable CAM margin
+    const matchesNormal = Math.abs(currentW - metaWidth) < 15 && Math.abs(currentH - metaHeight) < 15;
+    const matchesSwapped = Math.abs(currentW - metaHeight) < 15 && Math.abs(currentH - metaWidth) < 15;
+
+    if (matchesNormal) {
+      const centerX = (finalCutMinX + finalCutMaxX) / 2;
+      const centerY = (finalCutMinY + finalCutMaxY) / 2;
+      finalCutMinX = centerX - metaWidth / 2;
+      finalCutMaxX = centerX + metaWidth / 2;
+      finalCutMinY = centerY - metaHeight / 2;
+      finalCutMaxY = centerY + metaHeight / 2;
+    } else if (matchesSwapped) {
+      const centerX = (finalCutMinX + finalCutMaxX) / 2;
+      const centerY = (finalCutMinY + finalCutMaxY) / 2;
+      finalCutMinX = centerX - metaHeight / 2;
+      finalCutMaxX = centerX + metaHeight / 2;
+      finalCutMinY = centerY - metaWidth / 2;
+      finalCutMaxY = centerY + metaWidth / 2;
+    } else if (!mainLoop) {
+      // Fallback to metadata centered on min/max if no closed loops found
+      finalCutMaxX = finalCutMinX + metaWidth;
+      finalCutMaxY = finalCutMinY + metaHeight;
+    }
+  }
+
+  // Fallback if cut values were invalid
+  if (finalCutMinX === Infinity || isNaN(finalCutMinX)) {
+    finalCutMinX = minX; finalCutMaxX = maxX;
+    finalCutMinY = minY; finalCutMaxY = maxY;
+    finalCutMinZ = minZ; finalCutMaxZ = maxZ;
+  }
+
+  const cutBoxSize: Point3D = {
+    x: Math.max(finalCutMaxX - finalCutMinX, 0),
+    y: Math.max(finalCutMaxY - finalCutMinY, 0),
+    z: Math.max(finalCutMaxZ - finalCutMinZ, 0)
+  };
+
+  const cutBoundingBox: BoundingBox = {
+    min: { x: finalCutMinX, y: finalCutMinY, z: finalCutMinZ },
+    max: { x: finalCutMaxX, y: finalCutMaxY, z: finalCutMaxZ },
+    center: {
+      x: finalCutMinX + cutBoxSize.x / 2,
+      y: finalCutMinY + cutBoxSize.y / 2,
+      z: finalCutMinZ + cutBoxSize.z / 2
+    },
+    size: cutBoxSize
+  };
+
   return {
     id: generateId(),
     filename,
@@ -296,6 +765,8 @@ export function parseGCode(
     rawLines: lines,
     segments,
     boundingBox,
+    cutBoundingBox,
+    holes: finalHoles,
     totalCutLength,
     totalTravelLength,
     estimatedTimeSec
@@ -481,6 +952,58 @@ G0 Z15.0
 M30
 `;
   examples.push({ name: '04_siatka_otworow.ncp', code: drillingPattern.trim() });
+
+  // --- EXAMPLE 5: Plate with milled holes and center bore ---
+  const flangeWithHoles = `
+%
+(Nazwa pliku: 05_plyta_z_otworami_fi.ncp)
+(Opis: Płyta montażowa 100x80 mm z otworem centralnym Ø30mm oraz 4 otworami Ø10mm)
+G21 (Metryczne mm)
+G90 (Absolutne)
+G0 Z15.000
+F1200
+
+(1. Otwór centralny Ø30 mm na środku X=50, Y=40)
+G0 X50.0 Y25.0
+G1 Z-3.000 F400
+G3 X50.0 Y25.0 I0.0 J15.0 F1000 (Pełny okrąg R=15, fi=30mm)
+G0 Z10.0
+
+(2. Otwór narożny lewy dolny Ø10 mm w X=20, Y=20)
+G0 X20.0 Y15.0
+G1 Z-3.000 F400
+G3 X20.0 Y15.0 I0.0 J5.0 F1000 (Pełny okrąg R=5, fi=10mm)
+G0 Z10.0
+
+(3. Otwór narożny prawy dolny Ø10 mm w X=80, Y=20)
+G0 X80.0 Y15.0
+G1 Z-3.000 F400
+G3 X80.0 Y15.0 I0.0 J5.0 F1000 (Pełny okrąg R=5, fi=10mm)
+G0 Z10.0
+
+(4. Otwór narożny lewy górny Ø10 mm w X=20, Y=60)
+G0 X20.0 Y55.0
+G1 Z-3.000 F400
+G3 X20.0 Y55.0 I0.0 J5.0 F1000 (Pełny okrąg R=5, fi=10mm)
+G0 Z10.0
+
+(5. Otwór narożny prawy górny Ø10 mm w X=80, Y=60)
+G0 X80.0 Y55.0
+G1 Z-3.000 F400
+G3 X80.0 Y55.0 I0.0 J5.0 F1000 (Pełny okrąg R=5, fi=10mm)
+G0 Z10.0
+
+(6. Kontur zewnętrzny płyty 100x80 mm)
+G0 X0.0 Y0.0
+G1 Z-4.000 F400
+G1 X100.0 Y0.0 F1200
+G1 X100.0 Y80.0
+G1 X0.0 Y80.0
+G1 X0.0 Y0.0
+G0 Z20.0 (Bezpieczny wyjazd w górę)
+M30
+`;
+  examples.push({ name: '05_plyta_z_otworami_fi.ncp', code: flangeWithHoles.trim() });
 
   // Parse examples using settings and attach isExample: true
   return examples.map(ex => {

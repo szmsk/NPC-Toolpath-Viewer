@@ -511,6 +511,22 @@ export default function Sidebar({
                     </div>
                   )}
 
+                  {/* Dimensions & Hole badge */}
+                  {file.cutBoundingBox && file.cutBoundingBox.size.x > 0 && file.cutBoundingBox.size.y > 0 && (
+                    <div className="flex items-center gap-1.5 text-[10px] text-sky-400 font-mono mt-0.5">
+                      <span className="font-bold">
+                        {Math.abs(file.cutBoundingBox.size.x - Math.round(file.cutBoundingBox.size.x)) < 0.005 ? Math.round(file.cutBoundingBox.size.x) : file.cutBoundingBox.size.x.toFixed(1)}
+                        ×
+                        {Math.abs(file.cutBoundingBox.size.y - Math.round(file.cutBoundingBox.size.y)) < 0.005 ? Math.round(file.cutBoundingBox.size.y) : file.cutBoundingBox.size.y.toFixed(1)} mm
+                      </span>
+                      {file.holes && file.holes.length > 0 && file.holes[0].diameter > 0 && (
+                        <span className="text-amber-400 font-semibold">
+                          • Ø {Math.abs(file.holes[0].diameter - Math.round(file.holes[0].diameter)) < 0.005 ? Math.round(file.holes[0].diameter) : file.holes[0].diameter.toFixed(1)} mm
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-mono">
                     <span>{formatBytes(file.filesize)}</span>
                     <span className="text-slate-500">

@@ -25,6 +25,19 @@ export interface BoundingBox {
   size: Point3D;
 }
 
+export interface DetectedHole {
+  id: string;
+  type: 'circular_pocket' | 'drill_point'; // circular interpolation G2/G3 or vertical plunge/canned cycle
+  center: { x: number; y: number };
+  diameter: number; // in mm
+  radius: number;   // in mm
+  depth: number;    // plunge depth from Z zero
+  zMin: number;
+  zMax: number;
+  startLine: number;
+  description: string;
+}
+
 export interface ParsedGCode {
   id: string; // unique ID for state management
   filename: string;
@@ -32,12 +45,15 @@ export interface ParsedGCode {
   filesize: number; // in bytes
   rawLines: string[];
   segments: ToolpathSegment[];
-  boundingBox: BoundingBox;
+  boundingBox: BoundingBox;        // Overall bounding box
+  cutBoundingBox: BoundingBox;     // Pure cutting/part bounding box (G1/G2/G3 geometry)
+  holes?: DetectedHole[];
   totalCutLength: number; // in mm
   totalTravelLength: number; // in mm
   estimatedTimeSec: number;
   isExample?: boolean;
 }
+
 
 export interface MachineSettings {
   g0Speed: number; // rapid speed in mm/min (default: 3000)
@@ -46,3 +62,4 @@ export interface MachineSettings {
 }
 
 export type ViewOrientation = '3d' | 'xy' | 'xz' | 'yz';
+

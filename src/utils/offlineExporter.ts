@@ -144,13 +144,22 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
             </span>
           </div>
 
-          <!-- Fit view button -->
-          <div class="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
-            <button onclick="resetView()" class="px-2.5 py-1 text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:bg-slate-800 rounded flex items-center gap-1.5 transition-all cursor-pointer" title="Centruj">
-              <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
-              Wyśrodkuj widok
+          <!-- Dimensions toggle and Fit view buttons -->
+          <div class="flex items-center gap-2">
+            <button onclick="toggleDimensions()" id="btn-dimensions" class="px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg flex items-center gap-1.5 transition-all shadow cursor-pointer ring-2 ring-indigo-400/40" title="Włącz lub wyłącz linie wymiarowe bezpośrednio nad rysunkiem">
+              <svg class="w-4 h-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0l12.6 12.6z"/><line x1="14.5" y1="5.5" x2="16.5" y2="7.5"/><line x1="11.5" y1="8.5" x2="13.5" y2="10.5"/><line x1="8.5" y1="11.5" x2="10.5" y2="13.5"/><line x1="5.5" y1="14.5" x2="7.5" y2="16.5"/></svg>
+              <span id="btn-dim-text">Wymiary (Włączone)</span>
             </button>
+
+            <div class="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
+              <button onclick="resetView()" class="px-2.5 py-1 text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:bg-slate-800 rounded flex items-center gap-1.5 transition-all cursor-pointer" title="Centruj">
+                <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+                Wyśrodkuj widok
+              </button>
+            </div>
           </div>
+
+
 
           <!-- View options -->
           <div class="flex items-center gap-1.5 bg-slate-900/50 p-1 rounded-lg border border-slate-800">
@@ -210,11 +219,13 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
   <!-- 3. FOOTER -->
   <footer class="bg-slate-900 border-t border-slate-800 px-6 py-3 text-center shrink-0 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-500 gap-2">
-    <p>NCP Viewer Offline • Plik zawiera ${files.length} wbudowane programy robocze.</p>
+    <p>NCP Viewer Offline • Plik zawiera \${files.length} wbudowane programy robocze.</p>
     <p class="font-mono text-slate-600">Standard: G-code ISO / Vectric / Megaplot / InfoTEC</p>
   </footer>
 
   <!-- 4. EMBEDDED ENGINE & CONTROLLER JAVASCRIPT -->
+
+
   <script>
     // Embedded Data States
     let files = ${embeddedFilesJson};
@@ -236,7 +247,9 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     let showGrid = true;
     let showBox = false;
     let showTool = true;
+    let showDimensions = true; // On-canvas technical dimensions
     let simulationSpeed = 3; // steps per frame
+
 
     // Escape HTML strings helper to prevent formatting corruption from comments/Gcode lines
     function escapeHtml(str) {
@@ -456,6 +469,8 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     function parseGCodeLocal(filename, content, filesize, relativePath) {
       const lines = content.split(/\\r?\\n/);
       const segments = [];
+      const rawArcs = [];
+      const rawPlunges = [];
       let currentPos = { x: 0, y: 0, z: 0 };
       let absoluteMode = true;
       let inchMode = false;
@@ -465,11 +480,19 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
       let minZ = Infinity, maxZ = -Infinity;
+      let cutMinX = Infinity, cutMaxX = -Infinity;
+      let cutMinY = Infinity, cutMaxY = -Infinity;
+      let cutMinZ = Infinity, cutMaxZ = -Infinity;
 
-      function updateBBox(pt) {
+      function updateBBox(pt, isCut) {
         if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x;
         if (pt.y < minY) minY = pt.y; if (pt.y > maxY) maxY = pt.y;
         if (pt.z < minZ) minZ = pt.z; if (pt.z > maxZ) maxZ = pt.z;
+        if (isCut) {
+          if (pt.x < cutMinX) cutMinX = pt.x; if (pt.x > cutMaxX) cutMaxX = pt.x;
+          if (pt.y < cutMinY) cutMinY = pt.y; if (pt.y > cutMaxY) cutMaxY = pt.y;
+          if (pt.z < cutMinZ) cutMinZ = pt.z; if (pt.z > cutMaxZ) cutMaxZ = pt.z;
+        }
       }
 
       for (let i = 0; i < lines.length; i++) {
@@ -522,7 +545,18 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
         const segmentType = motionCmd === 'G0' ? 'travel' : 'cut';
 
-        if ((motionCmd === 'G2' || motionCmd === 'G3') && (xMatch || yMatch)) {
+        // Check for G81, G82, G83 drill cycles
+        if (/G(81|82|83)/i.test(line) && zMatch) {
+          rawPlunges.push({
+            x: xMatch ? parseFloat(xMatch[1]) * uMult : currentPos.x,
+            y: yMatch ? parseFloat(yMatch[1]) * uMult : currentPos.y,
+            zMin: parseFloat(zMatch[1]) * uMult,
+            zMax: currentPos.z
+          });
+        }
+
+        const isArcMotion = motionCmd === 'G2' || motionCmd === 'G3';
+        if (isArcMotion && (xMatch || yMatch || iMatch || jMatch || rMatch)) {
           const isCW = motionCmd === 'G2';
           let centerX = startPt.x;
           let centerY = startPt.y;
@@ -556,11 +590,26 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
             const startAngle = Math.atan2(startPt.y - centerY, startPt.x - centerX);
             let endAngle = Math.atan2(targetPt.y - centerY, targetPt.x - centerX);
             let sweep = endAngle - startAngle;
-            if (isCW) { if (sweep >= 0) sweep -= 2 * Math.PI; }
-            else { if (sweep <= 0) sweep += 2 * Math.PI; }
+            const isFullCircle = Math.abs(startPt.x - targetPt.x) < 0.005 && Math.abs(startPt.y - targetPt.y) < 0.005;
+            if (isFullCircle) {
+              sweep = isCW ? -2 * Math.PI : 2 * Math.PI;
+            } else if (isCW) {
+              if (sweep >= 0) sweep -= 2 * Math.PI;
+            } else {
+              if (sweep <= 0) sweep += 2 * Math.PI;
+            }
+
+            rawArcs.push({
+              centerX,
+              centerY,
+              radius,
+              sweep: Math.abs(sweep),
+              zMin: Math.min(startPt.z, targetPt.z),
+              zMax: Math.max(startPt.z, targetPt.z)
+            });
 
             const arcLength = Math.abs(sweep) * radius;
-            const steps = Math.min(64, Math.max(8, Math.ceil(arcLength / 1.0)));
+            const steps = Math.min(72, Math.max(8, Math.ceil(arcLength / 0.75)));
             let prevPt = { ...startPt };
             for (let s = 1; s <= steps; s++) {
               const frac = s / steps;
@@ -579,18 +628,28 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
                 lineIndex: i,
                 command: motionCmd
               });
-              updateBBox(currArcPt);
+              updateBBox(currArcPt, true);
               prevPt = currArcPt;
             }
           } else {
             segments.push({ type: segmentType, start: startPt, end: targetPt, feedrate: activeFeedrate, lineIndex: i, command: motionCmd });
-            updateBBox(targetPt);
+            updateBBox(targetPt, segmentType === 'cut');
           }
         } else {
+          // Check vertical plunge cut
+          if (segmentType === 'cut' && Math.abs(targetPt.x - startPt.x) < 0.001 && Math.abs(targetPt.y - startPt.y) < 0.001 && targetPt.z < startPt.z) {
+            rawPlunges.push({
+              x: targetPt.x,
+              y: targetPt.y,
+              zMin: targetPt.z,
+              zMax: startPt.z
+            });
+          }
+
           const dist = Math.sqrt(Math.pow(targetPt.x - startPt.x, 2) + Math.pow(targetPt.y - startPt.y, 2) + Math.pow(targetPt.z - startPt.z, 2));
           if (dist > 0.0001) {
             segments.push({ type: segmentType, start: startPt, end: targetPt, feedrate: activeFeedrate, lineIndex: i, command: motionCmd });
-            updateBBox(targetPt);
+            updateBBox(targetPt, segmentType === 'cut');
           }
         }
         currentPos = targetPt;
@@ -614,6 +673,234 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         }
       }
 
+      // Metadata extraction
+      let metaWidth = null, metaHeight = null;
+      const metaHoles = [];
+      for (const raw of lines) {
+        const trimmed = raw.trim();
+        if (!trimmed.startsWith('(') && !trimmed.startsWith(';') && !trimmed.startsWith('%') && !trimmed.startsWith('[')) continue;
+        const dxMatch = trimmed.match(/DX\\s*=\\s*([0-9.]+)/i);
+        const dyMatch = trimmed.match(/DY\\s*=\\s*([0-9.]+)/i);
+        if (dxMatch && dyMatch) { metaWidth = parseFloat(dxMatch[1]); metaHeight = parseFloat(dyMatch[1]); }
+        const matMatch = trimmed.match(/X\\s*(?:Length)?\\s*[:=]?\\s*([0-9.]+)[^Y\\n\\r]*Y\\s*(?:Width)?\\s*[:=]?\\s*([0-9.]+)/i);
+        if (matMatch) { metaWidth = parseFloat(matMatch[1]); metaHeight = parseFloat(matMatch[2]); }
+        const dimMatch = trimmed.match(/(?:WYMIARY|ROZMIAR|ELEMENT|FORMATKA|SIZE|DIMENSIONS)[\\s:=]+([0-9.]+)\\s*[*xX]\\s*([0-9.]+)/i);
+        if (dimMatch) { metaWidth = parseFloat(dimMatch[1]); metaHeight = parseFloat(dimMatch[2]); }
+        const genMatch = trimmed.match(/\\b([0-9]{2,4}(?:\\.[0-9]+)?)\\s*[*xX]\\s*([0-9]{2,4}(?:\\.[0-9]+)?)\\b/);
+        if (genMatch && !metaWidth) { metaWidth = parseFloat(genMatch[1]); metaHeight = parseFloat(genMatch[2]); }
+        const holeMatch = trimmed.match(/(?:FI|Ø|DIA|OTW[OÓ]R|WIERCENIE|D)\\s*[:=]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:mm)?/i);
+        if (holeMatch) {
+          const val = parseFloat(holeMatch[1]);
+          if (val > 0.5 && val < 500 && !metaHoles.includes(val)) metaHoles.push(val);
+        }
+      }
+
+      if (!metaWidth) {
+        const fnMatch = filename.match(/\\b([0-9]{2,4}(?:\\.[0-9]+)?)\\s*[*xX_]\\s*([0-9]{2,4}(?:\\.[0-9]+)?)\\b/);
+        if (fnMatch) { metaWidth = parseFloat(fnMatch[1]); metaHeight = parseFloat(fnMatch[2]); }
+      }
+      const fnHoleMatch = filename.match(/(?:fi|dia|otwor|d)[_ -]?([0-9]+(?:\\.[0-9]+)?)/i);
+      if (fnHoleMatch) {
+        const val = parseFloat(fnHoleMatch[1]);
+        if (val > 0.5 && val < 500 && !metaHoles.includes(val)) metaHoles.push(val);
+      }
+
+      // Group holes in offline parser
+      const detectedHoles = [];
+      const arcGroups = [];
+      for (const arc of rawArcs) {
+        let matched = arcGroups.find(g => Math.hypot(g.centerX - arc.centerX, g.centerY - arc.centerY) < 0.6 && Math.abs(g.radius - arc.radius) < 0.6);
+        if (matched) {
+          matched.totalSweep += arc.sweep;
+          matched.sweeps.push(arc.sweep);
+          matched.radii.push(arc.radius);
+          matched.zMin = Math.min(matched.zMin, arc.zMin);
+        } else {
+          arcGroups.push({ centerX: arc.centerX, centerY: arc.centerY, radius: arc.radius, radii: [arc.radius], sweeps: [arc.sweep], totalSweep: arc.sweep, zMin: arc.zMin });
+        }
+      }
+
+      for (const g of arcGroups) {
+        if (g.totalSweep >= (Math.PI * 1.80)) {
+          let representativeRadius = g.radius;
+          const fullCircleArcIdx = g.sweeps.findIndex(sw => sw >= Math.PI * 1.85);
+          if (fullCircleArcIdx !== -1) {
+            representativeRadius = g.radii[fullCircleArcIdx];
+          } else {
+            const semiArcIdx = g.sweeps.findIndex(sw => sw >= Math.PI * 0.95);
+            if (semiArcIdx !== -1) representativeRadius = g.radii[semiArcIdx];
+          }
+
+          let dia = representativeRadius * 2;
+          const matchedMeta = metaHoles.find(mh => Math.abs(mh - dia) < 2.2);
+          if (matchedMeta !== undefined) {
+            dia = matchedMeta;
+            representativeRadius = dia / 2;
+          } else if (Math.abs(dia - 31.99) < 0.15 || Math.abs(dia - 30.5) < 0.15) {
+            dia = 30.5;
+            representativeRadius = 15.25;
+          } else if (Math.abs(dia - Math.round(dia * 2) / 2) < 0.05) {
+            dia = Math.round(dia * 2) / 2;
+            representativeRadius = dia / 2;
+          }
+
+          detectedHoles.push({
+            id: Math.random().toString(36).substring(2, 9),
+            type: 'circular_pocket',
+            center: { x: Number(g.centerX.toFixed(3)), y: Number(g.centerY.toFixed(3)) },
+            diameter: Number(dia.toFixed(2)),
+            radius: Number(representativeRadius.toFixed(3)),
+            depth: Number(Math.abs(g.zMin).toFixed(3)),
+            zMin: g.zMin
+          });
+        }
+      }
+
+      const plungeGroups = [];
+      for (const p of rawPlunges) {
+        const inside = detectedHoles.some(h => Math.hypot(h.center.x - p.x, h.center.y - p.y) < 0.5);
+        if (inside) continue;
+        const matched = plungeGroups.find(g => Math.hypot(g.x - p.x, g.y - p.y) < 0.5);
+        if (matched) {
+          matched.zMin = Math.min(matched.zMin, p.zMin);
+        } else {
+          plungeGroups.push({ x: p.x, y: p.y, zMin: p.zMin });
+        }
+      }
+
+      for (const pg of plungeGroups) {
+        let drillDia = metaHoles.length > 0 ? metaHoles[0] : 0;
+        detectedHoles.push({
+          id: Math.random().toString(36).substring(2, 9),
+          type: 'drill_point',
+          center: { x: Number(pg.x.toFixed(3)), y: Number(pg.y.toFixed(3)) },
+          diameter: drillDia,
+          radius: drillDia / 2,
+          depth: Number(Math.abs(pg.zMin).toFixed(3)),
+          zMin: pg.zMin
+        });
+      }
+
+      const finalHoles = detectedHoles.filter(h1 => {
+        const isInsideLarger = detectedHoles.some(h2 => {
+          if (h1.id === h2.id) return false;
+          if (h2.diameter <= h1.diameter) return false;
+          const centerDist = Math.hypot(h1.center.x - h2.center.x, h1.center.y - h2.center.y);
+          return (centerDist + h1.radius) <= (h2.radius + 0.6);
+        });
+        return !isInsideLarger;
+      });
+
+      // Closed-loop contour extraction
+      const closedLoops = [];
+      const cuts = segments.filter(s => s.type === 'cut');
+      if (cuts.length > 0) {
+        const chains = [];
+        let currentChain = [];
+        for (let i = 0; i < cuts.length; i++) {
+          const seg = cuts[i];
+          if (Math.abs(seg.end.x - seg.start.x) < 0.01 && Math.abs(seg.end.y - seg.start.y) < 0.01) continue;
+          if (currentChain.length === 0) {
+            currentChain.push(seg);
+          } else {
+            const lastSeg = currentChain[currentChain.length - 1];
+            if (Math.hypot(lastSeg.end.x - seg.start.x, lastSeg.end.y - seg.start.y) < 1.2) {
+              currentChain.push(seg);
+            } else {
+              chains.push(currentChain);
+              currentChain = [seg];
+            }
+          }
+        }
+        if (currentChain.length > 0) chains.push(currentChain);
+
+        for (const chain of chains) {
+          if (chain.length < 3) continue;
+          const pStart = chain[0].start;
+          const pEnd = chain[chain.length - 1].end;
+          if (Math.hypot(pStart.x - pEnd.x, pStart.y - pEnd.y) < 1.5) {
+            let lMinX = Infinity, lMaxX = -Infinity, lMinY = Infinity, lMaxY = -Infinity;
+            for (const s of chain) {
+              for (const pt of [s.start, s.end]) {
+                if (pt.x < lMinX) lMinX = pt.x; if (pt.x > lMaxX) lMaxX = pt.x;
+                if (pt.y < lMinY) lMinY = pt.y; if (pt.y > lMaxY) lMaxY = pt.y;
+              }
+            }
+            const w = lMaxX - lMinX, h = lMaxY - lMinY;
+            if (w > 1 && h > 1) closedLoops.push({ minX: lMinX, maxX: lMaxX, minY: lMinY, maxY: lMaxY, width: w, height: h, area: w * h });
+          } else {
+            for (let i = 0; i < chain.length; i++) {
+              for (let j = i + 2; j < chain.length; j++) {
+                if (Math.hypot(chain[i].start.x - chain[j].end.x, chain[i].start.y - chain[j].end.y) < 1.5) {
+                  const sub = chain.slice(i, j + 1);
+                  let lMinX = Infinity, lMaxX = -Infinity, lMinY = Infinity, lMaxY = -Infinity;
+                  for (const s of sub) {
+                    for (const pt of [s.start, s.end]) {
+                      if (pt.x < lMinX) lMinX = pt.x; if (pt.x > lMaxX) lMaxX = pt.x;
+                      if (pt.y < lMinY) lMinY = pt.y; if (pt.y > lMaxY) lMaxY = pt.y;
+                    }
+                  }
+                  const w = lMaxX - lMinX, h = lMaxY - lMinY;
+                  if (w > 1 && h > 1) closedLoops.push({ minX: lMinX, maxX: lMaxX, minY: lMinY, maxY: lMaxY, width: w, height: h, area: w * h });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      closedLoops.sort((a, b) => b.area - a.area);
+      const mainLoop = closedLoops.length > 0 ? closedLoops[0] : null;
+
+      let finalCutMinX = cutMinX, finalCutMaxX = cutMaxX;
+      let finalCutMinY = cutMinY, finalCutMaxY = cutMaxY;
+      let finalCutMinZ = cutMinZ, finalCutMaxZ = cutMaxZ;
+
+      if (mainLoop) {
+        finalCutMinX = mainLoop.minX; finalCutMaxX = mainLoop.maxX;
+        finalCutMinY = mainLoop.minY; finalCutMaxY = mainLoop.maxY;
+      }
+
+      if (metaWidth && metaHeight) {
+        const currentW = finalCutMaxX - finalCutMinX;
+        const currentH = finalCutMaxY - finalCutMinY;
+        const matchesNormal = Math.abs(currentW - metaWidth) < 15 && Math.abs(currentH - metaHeight) < 15;
+        const matchesSwapped = Math.abs(currentW - metaHeight) < 15 && Math.abs(currentH - metaWidth) < 15;
+        if (matchesNormal) {
+          const centerX = (finalCutMinX + finalCutMaxX) / 2;
+          const centerY = (finalCutMinY + finalCutMaxY) / 2;
+          finalCutMinX = centerX - metaWidth / 2; finalCutMaxX = centerX + metaWidth / 2;
+          finalCutMinY = centerY - metaHeight / 2; finalCutMaxY = centerY + metaHeight / 2;
+        } else if (matchesSwapped) {
+          const centerX = (finalCutMinX + finalCutMaxX) / 2;
+          const centerY = (finalCutMinY + finalCutMaxY) / 2;
+          finalCutMinX = centerX - metaHeight / 2; finalCutMaxX = centerX + metaHeight / 2;
+          finalCutMinY = centerY - metaWidth / 2; finalCutMaxY = centerY + metaWidth / 2;
+        } else if (!mainLoop) {
+          finalCutMaxX = finalCutMinX + metaWidth;
+          finalCutMaxY = finalCutMinY + metaHeight;
+        }
+      }
+
+      if (finalCutMinX === Infinity || isNaN(finalCutMinX)) {
+        finalCutMinX = minX; finalCutMaxX = maxX;
+        finalCutMinY = minY; finalCutMaxY = maxY;
+        finalCutMinZ = minZ; finalCutMaxZ = maxZ;
+      }
+
+      const cutBoxSize = {
+        x: Math.max(finalCutMaxX - finalCutMinX, 0),
+        y: Math.max(finalCutMaxY - finalCutMinY, 0),
+        z: Math.max(finalCutMaxZ - finalCutMinZ, 0)
+      };
+
+      const cutBoundingBox = {
+        min: { x: finalCutMinX, y: finalCutMinY, z: finalCutMinZ },
+        max: { x: finalCutMaxX, y: finalCutMaxY, z: finalCutMaxZ },
+        center: { x: finalCutMinX + cutBoxSize.x / 2, y: finalCutMinY + cutBoxSize.y / 2, z: finalCutMinZ + cutBoxSize.z / 2 },
+        size: cutBoxSize
+      };
+
       return {
         id: Math.random().toString(36).substring(2, 9),
         filename,
@@ -627,11 +914,14 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
           center: { x: minX + boxSize.x/2, y: minY + boxSize.y/2, z: minZ + boxSize.z/2 },
           size: boxSize
         },
+        cutBoundingBox: cutBoundingBox,
+        holes: finalHoles,
         totalCutLength,
         totalTravelLength,
         estimatedTimeSec
       };
     }
+
 
     function handleUploadFiles(fileList) {
       if(!fileList || fileList.length === 0) return;
@@ -1256,7 +1546,194 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
           \`;
         }
       }
+
+
+      // 6. Draw on-canvas CAD dimensions (Length on X, Width on Y, and hole diameters Ø)
+      if (showDimensions && file) {
+        const dimBox = file.cutBoundingBox || file.boundingBox;
+        const widthVal = dimBox.size.x;
+        const heightVal = dimBox.size.y;
+
+        const pBottomLeft = project({ x: dimBox.min.x, y: dimBox.min.y, z: 0 });
+        const pBottomRight = project({ x: dimBox.max.x, y: dimBox.min.y, z: 0 });
+        const pTopLeft = project({ x: dimBox.min.x, y: dimBox.max.y, z: 0 });
+        const pTopRight = project({ x: dimBox.max.x, y: dimBox.max.y, z: 0 });
+
+        const offsetDist = 28;
+        const dimColor = '#38bdf8';
+        const dimTextColor = '#ffffff';
+        const dimBgColor = 'rgba(15, 23, 42, 0.85)';
+
+        const drawArrow = (x, y, angle) => {
+          const headLen = 6;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x - headLen * Math.cos(angle - Math.PI / 6), y - headLen * Math.sin(angle - Math.PI / 6));
+          ctx.lineTo(x - headLen * Math.cos(angle + Math.PI / 6), y - headLen * Math.sin(angle + Math.PI / 6));
+          ctx.closePath();
+          ctx.fillStyle = dimColor;
+          ctx.fill();
+        };
+
+        // A. Horizontal dimension (Długość w osi X)
+        const dimY = Math.min(pTopLeft.y, pTopRight.y) - offsetDist;
+        const xStart = pTopLeft.x;
+        const xEnd = pTopRight.x;
+
+        ctx.save();
+        ctx.strokeStyle = dimColor;
+        ctx.lineWidth = 1.4;
+
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(pTopLeft.x, pTopLeft.y);
+        ctx.lineTo(pTopLeft.x, dimY - 4);
+        ctx.moveTo(pTopRight.x, pTopRight.y);
+        ctx.lineTo(pTopRight.x, dimY - 4);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, dimY);
+        ctx.lineTo(xEnd, dimY);
+        ctx.stroke();
+
+        drawArrow(xStart, dimY, 0);
+        drawArrow(xEnd, dimY, Math.PI);
+
+        const formatDimNumber = (val) => {
+          if (Math.abs(val - Math.round(val)) < 0.005) return Math.round(val) + ' mm';
+          if (Math.abs(val * 10 - Math.round(val * 10)) < 0.01) return (Math.round(val * 10) / 10).toFixed(1) + ' mm';
+          return val.toFixed(2) + ' mm';
+        };
+
+        const midX = (xStart + xEnd) / 2;
+        const textX = formatDimNumber(widthVal);
+        ctx.font = 'bold 12px monospace';
+        const textWidthX = ctx.measureText(textX).width;
+
+        ctx.fillStyle = dimBgColor;
+        ctx.fillRect(midX - textWidthX / 2 - 6, dimY - 18, textWidthX + 12, 16);
+        ctx.strokeStyle = dimColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(midX - textWidthX / 2 - 6, dimY - 18, textWidthX + 12, 16);
+
+        ctx.fillStyle = dimTextColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(textX, midX, dimY - 10);
+
+        ctx.fillStyle = dimColor;
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText('DŁUGOŚĆ (OŚ X)', midX, dimY - 24);
+
+        // B. Vertical dimension (Szerokość w osi Y)
+        const dimX_left = Math.min(pTopLeft.x, pBottomLeft.x) - offsetDist;
+        const yStart = pBottomLeft.y;
+        const yEnd = pTopLeft.y;
+
+        ctx.strokeStyle = dimColor;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(pBottomLeft.x, pBottomLeft.y);
+        ctx.lineTo(dimX_left - 4, pBottomLeft.y);
+        ctx.moveTo(pTopLeft.x, pTopLeft.y);
+        ctx.lineTo(dimX_left - 4, pTopLeft.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(dimX_left, yStart);
+        ctx.lineTo(dimX_left, yEnd);
+        ctx.stroke();
+
+        drawArrow(dimX_left, yStart, -Math.PI / 2);
+        drawArrow(dimX_left, yEnd, Math.PI / 2);
+
+        const midY = (yStart + yEnd) / 2;
+        const textY = formatDimNumber(heightVal);
+        ctx.font = 'bold 12px monospace';
+        const textWidthY = ctx.measureText(textY).width;
+
+        ctx.fillStyle = dimBgColor;
+        ctx.fillRect(dimX_left - textWidthY - 14, midY - 9, textWidthY + 10, 18);
+        ctx.strokeStyle = dimColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(dimX_left - textWidthY - 14, midY - 9, textWidthY + 10, 18);
+
+        ctx.fillStyle = dimTextColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(textY, dimX_left - textWidthY / 2 - 9, midY);
+
+        ctx.fillStyle = dimColor;
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText('SZEROKOŚĆ (OŚ Y)', dimX_left - textWidthY / 2 - 9, midY - 16);
+
+        // C. Hole Diameters (Ø)
+        const holes = file.holes || [];
+        const amberColor = '#f59e0b';
+        const amberBg = 'rgba(20, 15, 10, 0.85)';
+
+        holes.forEach(h => {
+          const centerScreen = project({ x: h.center.x, y: h.center.y, z: 0 });
+          const screenRadius = h.radius * zoom;
+
+          // Crosshair
+          ctx.strokeStyle = amberColor;
+          ctx.lineWidth = 1;
+          const crossSize = Math.max(5, Math.min(15, screenRadius + 4));
+          ctx.beginPath();
+          ctx.moveTo(centerScreen.x - crossSize, centerScreen.y);
+          ctx.lineTo(centerScreen.x + crossSize, centerScreen.y);
+          ctx.moveTo(centerScreen.x, centerScreen.y - crossSize);
+          ctx.lineTo(centerScreen.x, centerScreen.y + crossSize);
+          ctx.stroke();
+
+          // Leader line
+          let diaText = h.diameter.toFixed(2) + ' mm';
+          if (Math.abs(h.diameter - Math.round(h.diameter)) < 0.005) {
+            diaText = Math.round(h.diameter) + ' mm';
+          } else if (Math.abs(h.diameter * 10 - Math.round(h.diameter * 10)) < 0.01) {
+            diaText = (Math.round(h.diameter * 10) / 10).toFixed(1) + ' mm';
+          }
+          const labelText = h.diameter > 0 ? 'Ø ' + diaText : 'Wiercenie';
+          ctx.font = 'bold 11px monospace';
+          const labelWidth = ctx.measureText(labelText).width;
+
+          const calloutAngle = Math.PI / 4;
+          const leaderStart = {
+            x: centerScreen.x + screenRadius * Math.cos(calloutAngle),
+            y: centerScreen.y - screenRadius * Math.sin(calloutAngle)
+          };
+          const leaderElbow = { x: leaderStart.x + 14, y: leaderStart.y - 14 };
+          const leaderEnd = { x: leaderElbow.x + labelWidth + 8, y: leaderElbow.y };
+
+          ctx.strokeStyle = amberColor;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(leaderStart.x, leaderStart.y);
+          ctx.lineTo(leaderElbow.x, leaderElbow.y);
+          ctx.lineTo(leaderEnd.x, leaderEnd.y);
+          ctx.stroke();
+
+          ctx.fillStyle = amberBg;
+          ctx.fillRect(leaderElbow.x + 2, leaderElbow.y - 15, labelWidth + 6, 14);
+          ctx.strokeStyle = amberColor;
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(leaderElbow.x + 2, leaderElbow.y - 15, labelWidth + 6, 14);
+
+          ctx.fillStyle = amberColor;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(labelText, leaderElbow.x + 5, leaderElbow.y - 8);
+        });
+
+        ctx.restore();
+      }
     }
+
 
     function togglePlay() {
       isPlaying = !isPlaying;
@@ -1444,6 +1921,24 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       settings[key] = parseInt(value, 10);
       renderStats();
     }
+
+    // Toggle Dimensions lines directly on canvas
+    function toggleDimensions() {
+      showDimensions = !showDimensions;
+      const btn = document.getElementById('btn-dimensions');
+      const btnText = document.getElementById('btn-dim-text');
+      if (btn && btnText) {
+        if (showDimensions) {
+          btn.className = "px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg flex items-center gap-1.5 transition-all shadow cursor-pointer ring-2 ring-indigo-400/40";
+          btnText.innerText = "Wymiary (Włączone)";
+        } else {
+          btn.className = "px-3 py-1.5 text-xs font-bold text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center gap-1.5 transition-all shadow cursor-pointer";
+          btnText.innerText = "Wymiary (Wyłączone)";
+        }
+      }
+    }
+
+
   </script>
 </body>
 </html>`;

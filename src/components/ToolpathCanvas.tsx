@@ -4,7 +4,7 @@
  */
 
 import React, { useRef, useEffect, useState } from 'react';
-import { Play, Pause, RotateCcw, Box, Grid3X3, Eye, Compass, Maximize, Check } from 'lucide-react';
+import { Play, Pause, RotateCcw, Box, Grid3X3, Eye, Compass, Maximize, Check, Ruler } from 'lucide-react';
 import { ParsedGCode, Point3D, ToolpathSegment, ViewOrientation } from '../types';
 
 interface ToolpathCanvasProps {
@@ -13,6 +13,8 @@ interface ToolpathCanvasProps {
   setActiveSegmentIndex: React.Dispatch<React.SetStateAction<number>>;
   isPlaying: boolean;
   setIsPlaying: React.Dispatch<React.SetStateAction<boolean>>;
+  showDimensions?: boolean;
+  setShowDimensions?: (val: boolean) => void;
 }
 
 export default function ToolpathCanvas({
@@ -21,8 +23,12 @@ export default function ToolpathCanvas({
   setActiveSegmentIndex,
   isPlaying,
   setIsPlaying,
+  showDimensions = true,
+  setShowDimensions,
 }: ToolpathCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Projection state
@@ -392,63 +398,247 @@ export default function ToolpathCanvas({
       ctx.setLineDash([]); // always reset
     }
 
-    // 5. DRAW ACTIVE TOOL HEAD
+    // 5. DRAW ACTIVE TOOL POSITION (Simple precise crosshair dot)
     if (showTool && segments.length > 0) {
       const activeSeg = segments[activeIndex] || segments[0];
-      const toolPos = activeSeg.end; // Tool is currently at the end of the active segment
+      const toolPos = activeSeg.end;
       const projTool = project(toolPos);
 
-      // Draw intersection guidelines to the bottom grid (Z=0)
-      const projBase = project({ x: toolPos.x, y: toolPos.y, z: 0 });
+      // Tool position dot
       ctx.beginPath();
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.5)'; // faint red vertical line
-      ctx.lineWidth = 1.0;
-      ctx.setLineDash([2, 2]);
-      ctx.moveTo(projTool.x, projTool.y);
-      ctx.lineTo(projBase.x, projBase.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Draw red highlight dot on Z=0 projection
-      ctx.beginPath();
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.6)';
-      ctx.arc(projBase.x, projBase.y, 3, 0, 2 * Math.PI);
-      ctx.fill();
-
-      // Draw CNC cutter representation (small gold/orange cone)
-      ctx.beginPath();
-      ctx.fillStyle = '#f59e0b'; // Amber tool color
-      ctx.strokeStyle = '#d97706';
-      ctx.lineWidth = 1;
-      
-      // Draw cylinder/cone representing milling bit
-      ctx.moveTo(projTool.x, projTool.y);
-      ctx.lineTo(projTool.x - 4, projTool.y - 15);
-      ctx.lineTo(projTool.x + 4, projTool.y - 15);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Tool tip dot
-      ctx.beginPath();
-      ctx.fillStyle = '#ef4444'; // Red glowing tip
+      ctx.fillStyle = '#ef4444'; // Red pointer
       ctx.arc(projTool.x, projTool.y, 4, 0, 2 * Math.PI);
       ctx.fill();
 
-      // Text tooltip with current coordinates
+      // Tool text coordinates
       ctx.fillStyle = canvasBg === 'dark' ? '#f8fafc' : '#0f172a';
       ctx.font = '10px JetBrains Mono, monospace';
       ctx.textAlign = 'left';
       ctx.fillText(
-        `X:${toolPos.x.toFixed(2)} Y:${toolPos.y.toFixed(2)} Z:${toolPos.z.toFixed(2)}`,
+        `X:${toolPos.x.toFixed(2)} Y:${toolPos.y.toFixed(2)}`,
         projTool.x + 8,
         projTool.y - 5
       );
     }
 
-    // 6. FLOATING HUD INFO (Removed for a clean 2D layout)
+    // 6. TECHNICAL CAD-STYLE DIMENSION LINES DIRECTLY ON THE CANVAS
+    // Renders exact element width above the X axis, height along the Y axis, and hole diameters (Ø)
+    if (showDimensions && parsedFile) {
+      // Use cutBoundingBox for exact part dimensions (pure cuts), with fallback to overall boundingBox
+      const dimBox = parsedFile.cutBoundingBox || parsedFile.boundingBox;
+      const widthVal = dimBox.size.x;
+      const heightVal = dimBox.size.y;
 
-  }, [yaw, pitch, zoom, panX, panY, parsedFile, activeSegmentIndex, showTravel, showCut, showGrid, showBox, showTool, canvasBg, isPlaying]);
+      const pBottomLeft = project({ x: dimBox.min.x, y: dimBox.min.y, z: 0 });
+      const pBottomRight = project({ x: dimBox.max.x, y: dimBox.min.y, z: 0 });
+      const pTopLeft = project({ x: dimBox.min.x, y: dimBox.max.y, z: 0 });
+      const pTopRight = project({ x: dimBox.max.x, y: dimBox.max.y, z: 0 });
+
+      // Dimension offset in screen pixels
+      const offsetDist = 28;
+      const tickSize = 7;
+
+      const dimColor = canvasBg === 'dark' ? '#38bdf8' : '#0284c7'; // Sky / Blue
+      const dimTextColor = canvasBg === 'dark' ? '#ffffff' : '#0f172a';
+      const dimBgColor = canvasBg === 'dark' ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.9)';
+
+      // Helper for drawing arrows / end ticks
+      const drawArrow = (x: number, y: number, angle: number) => {
+        const headLen = 6;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - headLen * Math.cos(angle - Math.PI / 6), y - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(x - headLen * Math.cos(angle + Math.PI / 6), y - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fillStyle = dimColor;
+        ctx.fill();
+      };
+
+      // --- A. HORIZONTAL DIMENSION (WIDTH / OSI X) - Placed directly above the top edge ---
+      const dimY = Math.min(pTopLeft.y, pTopRight.y) - offsetDist;
+      const xStart = pTopLeft.x;
+      const xEnd = pTopRight.x;
+
+      ctx.save();
+      ctx.strokeStyle = dimColor;
+      ctx.lineWidth = 1.4;
+
+      // Extension lines going up from the part corners
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(pTopLeft.x, pTopLeft.y);
+      ctx.lineTo(pTopLeft.x, dimY - 4);
+      ctx.moveTo(pTopRight.x, pTopRight.y);
+      ctx.lineTo(pTopRight.x, dimY - 4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Main horizontal dimension line
+      ctx.beginPath();
+      ctx.moveTo(xStart, dimY);
+      ctx.lineTo(xEnd, dimY);
+      ctx.stroke();
+
+      // End tick marks & arrows
+      drawArrow(xStart, dimY, 0);
+      drawArrow(xEnd, dimY, Math.PI);
+
+      // Helper for clean engineering dimension formatting (e.g. 100 mm, 720 mm, 30.5 mm)
+      const formatDimNumber = (val: number) => {
+        if (Math.abs(val - Math.round(val)) < 0.005) {
+          return `${Math.round(val)} mm`;
+        }
+        if (Math.abs(val * 10 - Math.round(val * 10)) < 0.01) {
+          return `${(Math.round(val * 10) / 10).toFixed(1)} mm`;
+        }
+        return `${val.toFixed(2)} mm`;
+      };
+
+      // Width Text Badge above the line
+      const midX = (xStart + xEnd) / 2;
+      const textX = formatDimNumber(widthVal);
+      ctx.font = 'bold 12px JetBrains Mono, monospace';
+      const textWidthX = ctx.measureText(textX).width;
+
+      // Text background badge
+      ctx.fillStyle = dimBgColor;
+      ctx.fillRect(midX - textWidthX / 2 - 6, dimY - 18, textWidthX + 12, 16);
+      ctx.strokeStyle = dimColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(midX - textWidthX / 2 - 6, dimY - 18, textWidthX + 12, 16);
+
+      ctx.fillStyle = dimTextColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(textX, midX, dimY - 10);
+
+      // Axis label indicator
+      ctx.fillStyle = dimColor;
+      ctx.font = 'bold 9px Inter, sans-serif';
+      ctx.fillText('DŁUGOŚĆ (OŚ X)', midX, dimY - 24);
+
+      // --- B. VERTICAL DIMENSION (HEIGHT / OSI Y) - Placed to the left of the left edge ---
+      const dimX_left = Math.min(pTopLeft.x, pBottomLeft.x) - offsetDist;
+      const yStart = pBottomLeft.y;
+      const yEnd = pTopLeft.y;
+
+      // Extension lines going left from part corners
+      ctx.strokeStyle = dimColor;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(pBottomLeft.x, pBottomLeft.y);
+      ctx.lineTo(dimX_left - 4, pBottomLeft.y);
+      ctx.moveTo(pTopLeft.x, pTopLeft.y);
+      ctx.lineTo(dimX_left - 4, pTopLeft.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Main vertical dimension line
+      ctx.beginPath();
+      ctx.moveTo(dimX_left, yStart);
+      ctx.lineTo(dimX_left, yEnd);
+      ctx.stroke();
+
+      // End arrows
+      drawArrow(dimX_left, yStart, -Math.PI / 2);
+      drawArrow(dimX_left, yEnd, Math.PI / 2);
+
+      // Height Text Badge next to the vertical line
+      const midY = (yStart + yEnd) / 2;
+      const textY = formatDimNumber(heightVal);
+      ctx.font = 'bold 12px JetBrains Mono, monospace';
+      const textWidthY = ctx.measureText(textY).width;
+
+      // Draw rotated or horizontal badge for height
+      ctx.fillStyle = dimBgColor;
+      ctx.fillRect(dimX_left - textWidthY - 14, midY - 9, textWidthY + 10, 18);
+      ctx.strokeStyle = dimColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(dimX_left - textWidthY - 14, midY - 9, textWidthY + 10, 18);
+
+      ctx.fillStyle = dimTextColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(textY, dimX_left - textWidthY / 2 - 9, midY);
+
+      ctx.fillStyle = dimColor;
+      ctx.font = 'bold 9px Inter, sans-serif';
+      ctx.fillText('SZEROKOŚĆ (OŚ Y)', dimX_left - textWidthY / 2 - 9, midY - 16);
+
+      // --- C. HOLE DIAMETER (Ø) CALLOUTS & CENTER MARKS ---
+      const holes = parsedFile.holes || [];
+      const amberColor = '#f59e0b';
+      const amberBg = canvasBg === 'dark' ? 'rgba(20, 15, 10, 0.85)' : 'rgba(255, 255, 255, 0.9)';
+
+      holes.forEach((h, hIdx) => {
+        const centerScreen = project({ x: h.center.x, y: h.center.y, z: 0 });
+        const screenRadius = h.radius * zoom;
+
+        // Draw center crosshair
+        ctx.strokeStyle = amberColor;
+        ctx.lineWidth = 1;
+        const crossSize = Math.max(5, Math.min(15, screenRadius + 4));
+        ctx.beginPath();
+        ctx.moveTo(centerScreen.x - crossSize, centerScreen.y);
+        ctx.lineTo(centerScreen.x + crossSize, centerScreen.y);
+        ctx.moveTo(centerScreen.x, centerScreen.y - crossSize);
+        ctx.lineTo(centerScreen.x, centerScreen.y + crossSize);
+        ctx.stroke();
+
+        // Draw leader line with diameter callout text
+        let diaText = `${h.diameter.toFixed(2)} mm`;
+        if (Math.abs(h.diameter - Math.round(h.diameter)) < 0.005) {
+          diaText = `${Math.round(h.diameter)} mm`;
+        } else if (Math.abs(h.diameter * 10 - Math.round(h.diameter * 10)) < 0.01) {
+          diaText = `${(Math.round(h.diameter * 10) / 10).toFixed(1)} mm`;
+        }
+        const labelText = h.diameter > 0 ? `Ø ${diaText}` : 'Wiercenie';
+        ctx.font = 'bold 11px JetBrains Mono, monospace';
+        const labelWidth = ctx.measureText(labelText).width;
+
+        // Callout direction: angle 45 degrees up and right
+        const calloutAngle = Math.PI / 4;
+        const leaderStart = {
+          x: centerScreen.x + screenRadius * Math.cos(calloutAngle),
+          y: centerScreen.y - screenRadius * Math.sin(calloutAngle)
+        };
+        const leaderElbow = {
+          x: leaderStart.x + 14,
+          y: leaderStart.y - 14
+        };
+        const leaderEnd = {
+          x: leaderElbow.x + labelWidth + 8,
+          y: leaderElbow.y
+        };
+
+        // Leader line
+        ctx.strokeStyle = amberColor;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(leaderStart.x, leaderStart.y);
+        ctx.lineTo(leaderElbow.x, leaderElbow.y);
+        ctx.lineTo(leaderEnd.x, leaderEnd.y);
+        ctx.stroke();
+
+        // Text Badge
+        ctx.fillStyle = amberBg;
+        ctx.fillRect(leaderElbow.x + 2, leaderElbow.y - 15, labelWidth + 6, 14);
+        ctx.strokeStyle = amberColor;
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(leaderElbow.x + 2, leaderElbow.y - 15, labelWidth + 6, 14);
+
+        ctx.fillStyle = amberColor;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labelText, leaderElbow.x + 5, leaderElbow.y - 8);
+      });
+
+      ctx.restore();
+    }
+
+  }, [yaw, pitch, zoom, panX, panY, parsedFile, activeSegmentIndex, showTravel, showCut, showGrid, showBox, showTool, showDimensions, canvasBg, isPlaying]);
+
 
   // Handle Mouse Events for Pan
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -510,18 +700,38 @@ export default function ToolpathCanvas({
           )}
         </div>
 
-        {/* View presets */}
-        <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
+        {/* Action and view buttons */}
+        <div className="flex items-center gap-2">
+          {/* Toggle Dimensions directly on canvas */}
           <button
-            onClick={() => resetView()}
+            onClick={() => setShowDimensions && setShowDimensions(!showDimensions)}
             disabled={!parsedFile}
-            className="px-2.5 py-1 text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:bg-slate-800/60 rounded flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-40"
-            title="Dopasuj do ekranu"
+            className={`px-3 py-1.5 text-xs font-bold rounded-lg flex items-center gap-1.5 transition-all shadow-md cursor-pointer disabled:opacity-40 ${
+              showDimensions 
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white ring-2 ring-indigo-400/40' 
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+            title="Włącz/wyłącz linie wymiarowe bezpośrednio nad rysunkiem"
           >
-            <Maximize className="w-3.5 h-3.5" />
-            Wyśrodkuj widok (Dopasuj)
+            <Ruler className="w-4 h-4 text-white" />
+            <span>Wymiary {showDimensions ? '(Włączone)' : '(Wyłączone)'}</span>
           </button>
+
+
+          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
+            <button
+              onClick={() => resetView()}
+              disabled={!parsedFile}
+              className="px-2.5 py-1 text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:bg-slate-800/60 rounded flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-40"
+              title="Dopasuj do ekranu"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+              Wyśrodkuj
+            </button>
+          </div>
         </div>
+
+
 
         {/* Visibility Toggles */}
         <div className="flex items-center gap-2">

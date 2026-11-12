@@ -17,7 +17,8 @@ import {
   Activity,
   ChevronRight,
   ChevronLeft,
-  HardDriveDownload
+  HardDriveDownload,
+  Ruler
 } from 'lucide-react';
 import { ParsedGCode, MachineSettings } from './types';
 import Sidebar from './components/Sidebar';
@@ -38,6 +39,8 @@ export default function App() {
   const [activeSegmentIndex, setActiveSegmentIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
+  const [showDimensions, setShowDimensions] = useState<boolean>(true); // on-canvas dimensions toggle
+
 
   // Do not load sample files automatically on mount - start fresh and empty!
   useEffect(() => {
@@ -58,7 +61,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'ncp_viewer_offline.html';
+    link.download = 'Wizualizator_NCP_Offline.html';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -86,6 +89,21 @@ export default function App() {
 
         {/* Header Actions */}
         <div className="flex items-center gap-2.5">
+          {/* Quick Dimensions button in header */}
+          <button
+            onClick={() => setShowDimensions(!showDimensions)}
+            disabled={!activeFile}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all text-xs cursor-pointer shadow-md disabled:opacity-40 ${
+              showDimensions 
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white ring-2 ring-indigo-400/40' 
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+            title="Włącz lub wyłącz linie wymiarowe bezpośrednio na rysunku detalu"
+          >
+            <Ruler className="w-4 h-4 text-white" />
+            Wymiary {showDimensions ? '(Włączone)' : '(Wyłączone)'}
+          </button>
+
           <button
             onClick={handleDownloadOfflineApp}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900/30 text-emerald-400 hover:text-emerald-300 border border-emerald-900/60 transition-all text-xs cursor-pointer"
@@ -129,6 +147,8 @@ export default function App() {
               setActiveSegmentIndex={setActiveSegmentIndex}
               isPlaying={isPlaying}
               setIsPlaying={setIsPlaying}
+              showDimensions={showDimensions}
+              setShowDimensions={setShowDimensions}
             />
           </div>
         </main>
@@ -139,6 +159,8 @@ export default function App() {
         <p>Wizualizator NCP • Autor: Szymon Kloskowski</p>
         <p className="font-mono text-slate-600">Kompatybilność: G-code Standard ISO / Vectric / Megaplot / InfoTEC NCP</p>
       </footer>
+
+
 
       {/* 4. HELP / INFORMATION MODAL */}
       {showHelpModal && (
@@ -184,6 +206,13 @@ export default function App() {
                 <h4 className="font-semibold text-slate-200 text-xs">⏱️ Symulacja pracy i optymalizator posuwów:</h4>
                 <p className="text-xs text-slate-400">
                   Użyj przycisku <strong>Odtwórz (Play)</strong> na dole panelu podglądu, aby prześledzić ruch końcówki frezu linia po linii. Możesz przyspieszyć animację lub przewijać suwakiem. Na dole w panelu konfiguracji możesz zmieniać parametry posuwów roboczych swojej maszyny, aby automatycznie urealnić kalkulację pozostałego czasu pracy.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-semibold text-emerald-400 text-xs">🚀 Wersja Offline:</h4>
+                <p className="text-xs text-slate-400">
+                  Kliknij zielony przycisk <strong>Pobierz wersję offline (.html)</strong>, aby pobrać samodzielny plik, który możesz uruchomić bez dostępu do Internetu bezpośrednio przy maszynie.
                 </p>
               </div>
 
