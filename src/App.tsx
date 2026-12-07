@@ -3,28 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
-  Wrench, 
-  Settings2, 
-  FileCode, 
   HelpCircle, 
   Cpu, 
-  SlidersHorizontal,
-  PlusCircle, 
-  Layers, 
-  Terminal,
-  Activity,
-  ChevronRight,
-  ChevronLeft,
   HardDriveDownload,
-  Ruler
+  Ruler,
+  Upload
 } from 'lucide-react';
 import { ParsedGCode, MachineSettings } from './types';
 import Sidebar from './components/Sidebar';
 import ToolpathCanvas from './components/ToolpathCanvas';
 import { generateExampleFiles } from './utils/gcodeParser';
 import { generateOfflineHtml } from './utils/offlineExporter';
+import { extractFilesFromDataTransfer, readAndParseFiles } from './utils/fileLoader';
 
 const DEFAULT_SETTINGS: MachineSettings = {
   g0Speed: 3000,
@@ -33,19 +25,94 @@ const DEFAULT_SETTINGS: MachineSettings = {
 };
 
 export default function App() {
-  const [settings, setSettings] = useState<MachineSettings>(DEFAULT_SETTINGS);
+  const [settings] = useState<MachineSettings>(DEFAULT_SETTINGS);
   const [files, setFiles] = useState<ParsedGCode[]>([]);
   const [activeFile, setActiveFile] = useState<ParsedGCode | null>(null);
   const [activeSegmentIndex, setActiveSegmentIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [showDimensions, setShowDimensions] = useState<boolean>(true); // on-canvas dimensions toggle
+  const [isWindowDragOver, setIsWindowDragOver] = useState<boolean>(false);
+  const dragCounterRef = useRef<number>(0);
 
+  const mergeAndOpenFiles = useCallback((parsedFiles: ParsedGCode[]) => {
+    if (!parsedFiles || parsedFiles.length === 0) return;
 
-  // Do not load sample files automatically on mount - start fresh and empty!
-  useEffect(() => {
-    // Start empty so user can load their own files immediately
+    setFiles((prev) => {
+      const updated = [...prev];
+      for (const incoming of parsedFiles) {
+        const key = incoming.relativePath || incoming.filename;
+        const existingIndex = updated.findIndex(
+          (f) => (f.relativePath || f.filename) === key
+        );
+        if (existingIndex !== -1) {
+          updated[existingIndex] = incoming;
+        } else {
+          updated.push(incoming);
+        }
+      }
+      return updated;
+    });
+
+    // Always open the first newly dropped/loaded file immediately for reading
+    setActiveFile(parsedFiles[0]);
   }, []);
+
+  // Global window drag & drop support so dropping a file from any folder anywhere in the app works
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => {
+      if (!e.dataTransfer) return false;
+      return Array.from(e.dataTransfer.types || []).includes('Files');
+    };
+
+    const handleWindowDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragCounterRef.current += 1;
+      setIsWindowDragOver(true);
+    };
+
+    const handleWindowDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const handleWindowDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+      if (dragCounterRef.current === 0) {
+        setIsWindowDragOver(false);
+      }
+    };
+
+    const handleWindowDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current = 0;
+      setIsWindowDragOver(false);
+
+      const extracted = await extractFilesFromDataTransfer(e.dataTransfer);
+      if (extracted.length > 0) {
+        const parsed = await readAndParseFiles(extracted, settings);
+        mergeAndOpenFiles(parsed);
+      }
+    };
+
+    window.addEventListener('dragenter', handleWindowDragEnter);
+    window.addEventListener('dragover', handleWindowDragOver);
+    window.addEventListener('dragleave', handleWindowDragLeave);
+    window.addEventListener('drop', handleWindowDrop);
+
+    return () => {
+      window.removeEventListener('dragenter', handleWindowDragEnter);
+      window.removeEventListener('dragover', handleWindowDragOver);
+      window.removeEventListener('dragleave', handleWindowDragLeave);
+      window.removeEventListener('drop', handleWindowDrop);
+    };
+  }, [settings, mergeAndOpenFiles]);
 
   const loadSampleFiles = () => {
     const examples = generateExampleFiles(settings);
@@ -69,7 +136,22 @@ export default function App() {
   };
 
   return (
-    <div className="lg:h-screen lg:max-h-screen lg:overflow-hidden min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-600 selection:text-white" id="main-application">
+    <div className="lg:h-screen lg:max-h-screen lg:overflow-hidden min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-600 selection:text-white relative" id="main-application">
+      {/* Global Drag & Drop Overlay */}
+      {isWindowDragOver && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-none">
+          <div className="border-2 border-dashed border-indigo-400 bg-indigo-950/50 rounded-2xl px-10 py-12 text-center shadow-2xl max-w-md w-full space-y-3">
+            <div className="w-14 h-14 mx-auto rounded-full bg-indigo-600/30 border border-indigo-400/50 flex items-center justify-center">
+              <Upload className="w-7 h-7 text-indigo-300 animate-bounce" />
+            </div>
+            <h3 className="text-lg font-bold text-white">Upuść plik lub folder tutaj</h3>
+            <p className="text-xs text-indigo-200/90">
+              Pliki .NCP, .NC, .GCODE, .TAP, .CNC lub .TXT zostaną automatycznie wczytane i otwarte do podglądu.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 1. APP HEADER */}
       <header className="bg-slate-900 border-b border-slate-800 shrink-0 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -135,6 +217,7 @@ export default function App() {
             setActiveFile={setActiveFile}
             settings={settings}
             loadSampleFiles={loadSampleFiles}
+            onFilesLoaded={mergeAndOpenFiles}
           />
         </aside>
 

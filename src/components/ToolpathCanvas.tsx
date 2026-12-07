@@ -218,7 +218,7 @@ export default function ToolpathCanvas({
       ctx.fillStyle = canvasBg === 'dark' ? '#94a3b8' : '#64748b';
       ctx.font = '15px Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Wybierz lub przeciągnij plik .NCP aby wyświetlić wizualizację 2D', width / 2, height / 2);
+      ctx.fillText('Wybierz lub przeciągnij plik .NCP z folderu tutaj, aby odczytać wizualizację 2D', width / 2, height / 2);
       return;
     }
 

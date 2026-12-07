@@ -49,7 +49,20 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     }
   </style>
 </head>
-<body class="lg:h-screen lg:max-h-screen lg:overflow-hidden min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased selection:bg-indigo-600 selection:text-white">
+<body class="lg:h-screen lg:max-h-screen lg:overflow-hidden min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased selection:bg-indigo-600 selection:text-white relative">
+
+  <!-- Global Drag & Drop Overlay -->
+  <div id="drop-overlay" class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm hidden items-center justify-center p-6 pointer-events-none">
+    <div class="border-2 border-dashed border-indigo-400 bg-indigo-950/50 rounded-2xl px-10 py-12 text-center shadow-2xl max-w-md w-full space-y-3">
+      <div class="w-14 h-14 mx-auto rounded-full bg-indigo-600/30 border border-indigo-400/50 flex items-center justify-center">
+        <svg class="w-7 h-7 text-indigo-300 animate-bounce" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+      </div>
+      <h3 class="text-lg font-bold text-white">Upuść plik lub folder tutaj</h3>
+      <p class="text-xs text-indigo-200/90">
+        Pliki .NCP, .NC, .GCODE, .TAP, .CNC lub .TXT zostaną automatycznie wczytane i otwarte do odczytu.
+      </p>
+    </div>
+  </div>
 
   <!-- 1. HEADER -->
   <header class="bg-slate-900 border-b border-slate-800 shrink-0 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
@@ -219,8 +232,8 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
   <!-- 3. FOOTER -->
   <footer class="bg-slate-900 border-t border-slate-800 px-6 py-3 text-center shrink-0 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-500 gap-2">
-    <p>NCP Viewer Offline • Plik zawiera \${files.length} wbudowane programy robocze.</p>
-    <p class="font-mono text-slate-600">Standard: G-code ISO / Vectric / Megaplot / InfoTEC</p>
+    <p>Wizualizator NCP • Autor: Szymon Kloskowski</p>
+    <p class="font-mono text-slate-600">Kompatybilność: G-code Standard ISO / Vectric / Megaplot / InfoTEC NCP</p>
   </footer>
 
   <!-- 4. EMBEDDED ENGINE & CONTROLLER JAVASCRIPT -->
@@ -348,18 +361,47 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         e.target.value = '';
       });
 
-      // Drag and drop for sidebar and window
-      const sidebarEl = document.querySelector('aside');
-      if (sidebarEl) {
-        sidebarEl.addEventListener('dragover', function(e) {
-          e.preventDefault();
-        });
-        sidebarEl.addEventListener('drop', async function(e) {
-          e.preventDefault();
-          const items = await extractFilesFromDataTransfer(e.dataTransfer.items, e.dataTransfer.files);
-          handleUploadFileListWithPaths(items);
-        });
-      }
+      // Global window drag & drop so dropping a file from any folder anywhere on the window or canvas works
+      let dragDepth = 0;
+      const dropOverlay = document.getElementById('drop-overlay');
+      const hasDraggedFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+
+      window.addEventListener('dragenter', function(e) {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        dragDepth += 1;
+        if (dropOverlay) {
+          dropOverlay.classList.remove('hidden');
+          dropOverlay.classList.add('flex');
+        }
+      });
+
+      window.addEventListener('dragover', function(e) {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+
+      window.addEventListener('dragleave', function(e) {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0 && dropOverlay) {
+          dropOverlay.classList.add('hidden');
+          dropOverlay.classList.remove('flex');
+        }
+      });
+
+      window.addEventListener('drop', async function(e) {
+        e.preventDefault();
+        dragDepth = 0;
+        if (dropOverlay) {
+          dropOverlay.classList.add('hidden');
+          dropOverlay.classList.remove('flex');
+        }
+        const items = await extractFilesFromDataTransfer(e.dataTransfer);
+        handleUploadFileListWithPaths(items);
+      });
 
       // Keyboard navigation with ArrowUp and ArrowDown
       window.addEventListener('keydown', function(e) {
@@ -412,16 +454,25 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       });
     }
 
-    // Recursively extract dropped items in offline viewer
-    async function extractFilesFromDataTransfer(items, fallbackFiles) {
+    // Recursively extract dropped items in offline viewer (snapshots DataTransfer synchronously before async traversal)
+    async function extractFilesFromDataTransfer(dataTransfer) {
+      if (!dataTransfer) return [];
       const result = [];
-      if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
-        const queue = [];
-        for (let i = 0; i < items.length; i++) {
-          const entry = items[i].webkitGetAsEntry();
-          if (entry) queue.push({ entry, path: '' });
-        }
+      const items = dataTransfer.items;
+      const rawFallbackFiles = dataTransfer.files ? Array.from(dataTransfer.files) : [];
 
+      const entries = [];
+      if (items && items.length > 0) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.kind === 'file' && typeof item.webkitGetAsEntry === 'function') {
+            const entry = item.webkitGetAsEntry();
+            if (entry) entries.push(entry);
+          }
+        }
+      }
+
+      if (entries.length > 0) {
         async function processEntry(entry, currentPath) {
           if (!entry) return;
           if (entry.isFile) {
@@ -437,7 +488,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
             const nextPath = currentPath ? currentPath + '/' + entry.name : entry.name;
             const readBatch = async () => {
               const batch = await new Promise((resolve) => {
-                dirReader.readEntries((entries) => resolve(entries || []), () => resolve([]));
+                dirReader.readEntries((entriesList) => resolve(entriesList || []), () => resolve([]));
               });
               if (batch && batch.length > 0) {
                 for (const child of batch) {
@@ -450,17 +501,14 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
           }
         }
 
-        for (const item of queue) {
-          await processEntry(item.entry, '');
+        for (const entry of entries) {
+          await processEntry(entry, '');
         }
-        return result;
+        if (result.length > 0) return result;
       }
 
-      if (fallbackFiles) {
-        for (let i = 0; i < fallbackFiles.length; i++) {
-          const f = fallbackFiles[i];
-          result.push({ file: f, relativePath: f.webkitRelativePath || f.name });
-        }
+      for (const f of rawFallbackFiles) {
+        result.push({ file: f, relativePath: f.webkitRelativePath || f.name });
       }
       return result;
     }
@@ -959,12 +1007,22 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       }
 
       Promise.all(fileReaders).then(newFiles => {
-        const existingKeys = new Set(files.map(f => f.relativePath || f.filename));
-        const filtered = newFiles.filter(f => !existingKeys.has(f.relativePath || f.filename));
-        if (filtered.length > 0) {
-          files = [...files, ...filtered];
-          renderFileList();
-          selectFile(files.length - filtered.length); // select first new file
+        if (newFiles.length === 0) return;
+        let firstTargetIndex = -1;
+        for (const incoming of newFiles) {
+          const key = incoming.relativePath || incoming.filename;
+          const existingIdx = files.findIndex(f => (f.relativePath || f.filename) === key);
+          if (existingIdx !== -1) {
+            files[existingIdx] = incoming;
+            if (firstTargetIndex === -1) firstTargetIndex = existingIdx;
+          } else {
+            files.push(incoming);
+            if (firstTargetIndex === -1) firstTargetIndex = files.length - 1;
+          }
+        }
+        renderFileList();
+        if (firstTargetIndex !== -1) {
+          selectFile(firstTargetIndex);
         }
       });
     }
@@ -1059,7 +1117,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       document.getElementById('files-counter').innerText = files.length + " pliki";
 
       if (filtered.length === 0) {
-        listContainer.innerHTML = \`<div class="text-xs text-slate-500 text-center py-8">Brak pasujących plików</div>\`;
+        listContainer.innerHTML = \`<div class="text-xs text-slate-500 text-center py-8 px-4">Brak plików — przeciągnij plik .NCP z folderu lub użyj przycisków poniżej</div>\`;
         return;
       }
 
@@ -1309,7 +1367,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         ctx.fillStyle = '#64748b';
         ctx.font = '14px Inter, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('Wczytaj pliki NCP aby rozpocząć podgląd', width / 2, height / 2);
+        ctx.fillText('Wybierz lub przeciągnij plik .NCP z folderu tutaj, aby odczytać wizualizację 2D', width / 2, height / 2);
         return;
       }
 

@@ -6,7 +6,12 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Upload, FileCode, Search, Trash2, FolderPlus, Folder, Loader2 } from 'lucide-react';
 import { ParsedGCode, MachineSettings } from '../types';
-import { parseGCode } from '../utils/gcodeParser';
+import {
+  FileWithPath,
+  isLikelyGCodeOrTextFile,
+  extractFilesFromDataTransfer,
+  readAndParseFiles,
+} from '../utils/fileLoader';
 
 interface SidebarProps {
   files: ParsedGCode[];
@@ -15,108 +20,7 @@ interface SidebarProps {
   setActiveFile: (file: ParsedGCode | null) => void;
   settings: MachineSettings;
   loadSampleFiles: () => void;
-}
-
-interface FileWithPath {
-  file: File;
-  relativePath?: string;
-}
-
-const IGNORED_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'ico', 'svg',
-  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
-  'zip', 'rar', '7z', 'tar', 'gz',
-  'exe', 'dll', 'bin', 'dmg',
-  'mp3', 'mp4', 'wav', 'avi', 'mkv',
-  'stl', 'step', 'stp', 'obj', '3ds',
-  'db', 'ini', 'ds_store'
-]);
-
-function isLikelyGCodeOrTextFile(filename: string): boolean {
-  if (filename.startsWith('.') || filename.startsWith('Thumbs.db') || filename.toLowerCase() === 'desktop.ini') {
-    return false;
-  }
-  const ext = filename.split('.').pop()?.toLowerCase() || '';
-  if (IGNORED_EXTENSIONS.has(ext)) {
-    return false;
-  }
-  return true;
-}
-
-// Recursively traverse dropped files and directories at any depth
-async function extractFilesFromDataTransfer(
-  items: DataTransferItemList | null,
-  fallbackFiles: FileList | null
-): Promise<FileWithPath[]> {
-  const result: FileWithPath[] = [];
-
-  if (items && items.length > 0 && typeof (items[0] as unknown as { webkitGetAsEntry?: unknown }).webkitGetAsEntry === 'function') {
-    const entries: { entry: any; currentPath: string }[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const entry = (items[i] as any).webkitGetAsEntry();
-      if (entry) {
-        entries.push({ entry, currentPath: '' });
-      }
-    }
-
-    async function processEntry(entry: any, currentPath: string): Promise<void> {
-      if (!entry) return;
-
-      if (entry.isFile) {
-        await new Promise<void>((resolve) => {
-          entry.file(
-            (file: File) => {
-              const fullRel = currentPath ? `${currentPath}/${file.name}` : (file.webkitRelativePath || file.name);
-              result.push({ file, relativePath: fullRel });
-              resolve();
-            },
-            () => resolve()
-          );
-        });
-      } else if (entry.isDirectory) {
-        const dirReader = entry.createReader();
-        const dirName = entry.name;
-        const nextPath = currentPath ? `${currentPath}/${dirName}` : dirName;
-
-        const readBatch = async (): Promise<void> => {
-          const batch: any[] = await new Promise((resolve) => {
-            dirReader.readEntries(
-              (entriesList: any[]) => resolve(entriesList || []),
-              () => resolve([])
-            );
-          });
-
-          if (batch && batch.length > 0) {
-            for (const child of batch) {
-              await processEntry(child, nextPath);
-            }
-            // Continue reading in case directory has >100 entries
-            await readBatch();
-          }
-        };
-
-        await readBatch();
-      }
-    }
-
-    for (const item of entries) {
-      await processEntry(item.entry, '');
-    }
-
-    return result;
-  }
-
-  if (fallbackFiles) {
-    for (let i = 0; i < fallbackFiles.length; i++) {
-      const f = fallbackFiles[i];
-      result.push({
-        file: f,
-        relativePath: f.webkitRelativePath || f.name,
-      });
-    }
-  }
-
-  return result;
+  onFilesLoaded?: (parsedFiles: ParsedGCode[]) => void;
 }
 
 /**
@@ -216,6 +120,7 @@ export default function Sidebar({
   activeFile,
   setActiveFile,
   settings,
+  onFilesLoaded,
 }: SidebarProps) {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
@@ -228,7 +133,6 @@ export default function Sidebar({
   const handleLoadFilesFromList = async (filesWithPaths: FileWithPath[]) => {
     if (!filesWithPaths || filesWithPaths.length === 0) return;
 
-    // Filter out obvious system and binary files
     const validFiles = filesWithPaths.filter(({ file }) => isLikelyGCodeOrTextFile(file.name));
     if (validFiles.length === 0) return;
 
@@ -236,38 +140,29 @@ export default function Sidebar({
     setLoadingCount(validFiles.length);
 
     try {
-      const newFilesPromises = validFiles.map(({ file, relativePath }) => {
-        return new Promise<ParsedGCode>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = (e) => {
-            const text = (e.target?.result as string) || '';
-            const parsed = parseGCode(file.name, text, file.size, settings, relativePath);
-            resolve(parsed);
-          };
-          reader.onerror = () => {
-            const parsed = parseGCode(file.name, '', file.size, settings, relativePath);
-            resolve(parsed);
-          };
-          reader.readAsText(file);
+      const parsedFiles = await readAndParseFiles(validFiles, settings);
+      if (parsedFiles.length === 0) return;
+
+      if (onFilesLoaded) {
+        onFilesLoaded(parsedFiles);
+      } else {
+        setFiles((prev) => {
+          const updated = [...prev];
+          for (const incoming of parsedFiles) {
+            const key = incoming.relativePath || incoming.filename;
+            const existingIndex = updated.findIndex(
+              (f) => (f.relativePath || f.filename) === key
+            );
+            if (existingIndex !== -1) {
+              updated[existingIndex] = incoming;
+            } else {
+              updated.push(incoming);
+            }
+          }
+          return updated;
         });
-      });
-
-      const parsedFiles = await Promise.all(newFilesPromises);
-
-      setFiles((prev) => {
-        // Exclude duplicates based on relative path or filename
-        const existingKeys = new Set(prev.map(f => f.relativePath || f.filename));
-        const filteredNew = parsedFiles.filter(f => !existingKeys.has(f.relativePath || f.filename));
-        const updated = [...prev, ...filteredNew];
-        
-        // Auto select the first newly added file
-        if (filteredNew.length > 0 && !activeFile) {
-          setActiveFile(filteredNew[0]);
-        } else if (filteredNew.length > 0 && prev.length === 0) {
-          setActiveFile(filteredNew[0]);
-        }
-        return updated;
-      });
+        setActiveFile(parsedFiles[0]);
+      }
     } finally {
       setIsLoading(false);
       setLoadingCount(0);
@@ -316,8 +211,9 @@ export default function Sidebar({
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsDragOver(false);
-    const extracted = await extractFilesFromDataTransfer(e.dataTransfer.items, e.dataTransfer.files);
+    const extracted = await extractFilesFromDataTransfer(e.dataTransfer);
     if (extracted.length > 0) {
       handleLoadFilesFromList(extracted);
     }
