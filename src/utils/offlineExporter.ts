@@ -278,7 +278,13 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     // Canvas references
     const canvas = document.getElementById('toolpath-canvas');
     let ctx = null;
-    let animationFrameId = null;
+    let renderRafId = null;
+
+    function requestRender() {
+      if (renderRafId === null) {
+        renderRafId = requestAnimationFrame(animationLoop);
+      }
+    }
 
     // Mouse drag states
     let isDragging = false;
@@ -293,7 +299,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       resizeCanvas();
       renderFileList();
       selectFile(0);
-      animationLoop();
+      requestRender();
     };
 
     function resetView() {
@@ -303,6 +309,13 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
     function setupEventListeners() {
       // Window resize
       window.addEventListener('resize', resizeCanvas);
+
+      // Resume playback rendering when returning to the tab
+      document.addEventListener('visibilitychange', function() {
+        if (!document.hidden && isPlaying) {
+          requestRender();
+        }
+      });
 
       // Search field
       const searchInputEl = document.getElementById('search-input');
@@ -330,6 +343,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
         panX += deltaX * 0.85;
         panY += deltaY * 0.85;
+        requestRender();
       });
 
       window.addEventListener('mouseup', function() {
@@ -344,6 +358,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
         zoom = Math.max(0.1, Math.min(150, zoom * factor));
+        requestRender();
       }, { passive: false });
 
       canvas.addEventListener('dblclick', function() {
@@ -1215,6 +1230,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         if (statsAreaEl) statsAreaEl.innerHTML = "";
       }
       renderFileList();
+      requestRender();
     }
 
     function clearAllFiles() {
@@ -1227,14 +1243,16 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       renderFileList();
       renderGCodeViewer();
       renderStats();
+      requestRender();
     }
 
     function resizeCanvas() {
       if(!canvas) return;
       const rect = canvas.parentNode.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.floor(rect.width * dpr);
       canvas.height = Math.floor(rect.height * dpr);
+      requestRender();
     }
 
     function autoFitView(targetYaw = 0, targetPitch = 0) {
@@ -1301,6 +1319,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       pitch = targetPitch;
       panX = 0;
       panY = 0;
+      requestRender();
     }
 
     function setOrientation(type) {
@@ -1324,34 +1343,46 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         showBox = !showBox;
         document.getElementById('btn-toggle-box').classList.toggle('opacity-40');
       }
+      requestRender();
     }
 
-    // Main animation and canvas paint loop
+    // On-demand animation and canvas paint loop
     function animationLoop() {
+      renderRafId = null;
       renderCanvas();
-      if(isPlaying && files[activeFileIndex]) {
-        const file = files[activeFileIndex];
-        activeSegmentIndex = Math.min(file.segments.length - 1, activeSegmentIndex + simulationSpeed);
-        document.getElementById('timeline-slider').value = activeSegmentIndex;
-        document.getElementById('slider-curr').innerText = activeSegmentIndex;
-        
-        // Auto scroll active G-code row
-        const activeSeg = file.segments[activeSegmentIndex];
-        if (activeSeg) {
-          highlightGCodeLine(activeSeg.lineIndex);
-        }
 
-        if(activeSegmentIndex >= file.segments.length - 1) {
+      const file = files[activeFileIndex];
+      if (isPlaying && file) {
+        if (file.segments.length === 0) {
           isPlaying = false;
           document.getElementById('btn-play').innerText = "Play";
+        } else {
+          activeSegmentIndex = Math.min(file.segments.length - 1, activeSegmentIndex + simulationSpeed);
+          document.getElementById('timeline-slider').value = activeSegmentIndex;
+          document.getElementById('slider-curr').innerText = activeSegmentIndex;
+          
+          // Auto scroll active G-code row
+          const activeSeg = file.segments[activeSegmentIndex];
+          if (activeSeg) {
+            highlightGCodeLine(activeSeg.lineIndex);
+          }
+
+          if (activeSegmentIndex >= file.segments.length - 1) {
+            isPlaying = false;
+            document.getElementById('btn-play').innerText = "Play";
+            renderCanvas();
+          }
         }
       }
-      requestAnimationFrame(animationLoop);
+
+      if (isPlaying && !document.hidden && file && activeSegmentIndex < file.segments.length - 1) {
+        requestRender();
+      }
     }
 
     function renderCanvas() {
       if (!canvas || !ctx) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
 
@@ -1521,7 +1552,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         ctx.fill();
       }
 
-      // 4. Draw toolpaths with high contrast and smooth lines
+      // 4. Draw toolpaths batched by style using Path2D
       const segments = file.segments;
       const activeIdx = Math.min(activeSegmentIndex, segments.length - 1);
       const isSimulating = isPlaying || activeIdx > 0;
@@ -1529,46 +1560,86 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
+      const cutStaticPath = new Path2D();
+      const cutPastPath = new Path2D();
+      const cutFuturePath = new Path2D();
+      const travelPastPath = new Path2D();
+      const travelNormalPath = new Path2D();
+
+      let hasCutStatic = false;
+      let hasCutPast = false;
+      let hasCutFuture = false;
+      let hasTravelPast = false;
+      let hasTravelNormal = false;
+
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         const isPast = i <= activeIdx;
-        let draw = false;
-        if (seg.type === 'cut' && showCut) draw = true;
-        if (seg.type === 'travel' && showTravel) draw = true;
-
-        if (!draw) continue;
+        if (seg.type === 'cut') {
+          if (!showCut) continue;
+        } else {
+          if (!showTravel) continue;
+        }
 
         const pStart = project(seg.start);
         const pEnd = project(seg.end);
 
-        ctx.beginPath();
-        ctx.moveTo(pStart.x, pStart.y);
-        ctx.lineTo(pEnd.x, pEnd.y);
-
+        let targetPath;
         if (seg.type === 'cut') {
           if (isSimulating) {
             if (isPast) {
-              ctx.strokeStyle = '#06b6d4'; // High-vis cyan for milled cut
-              ctx.lineWidth = 2.2;
+              targetPath = cutPastPath;
+              hasCutPast = true;
             } else {
-              ctx.strokeStyle = 'rgba(99, 102, 241, 0.45)'; // Semi-translucent for upcoming cut
-              ctx.lineWidth = 1.4;
+              targetPath = cutFuturePath;
+              hasCutFuture = true;
             }
           } else {
-            // Full static view - vibrant solid indigo
-            ctx.strokeStyle = '#818cf8';
-            ctx.lineWidth = 2.0;
+            targetPath = cutStaticPath;
+            hasCutStatic = true;
           }
         } else {
-          // Rapid travel (G0)
-          ctx.lineWidth = 1.2;
-          ctx.strokeStyle = (isPast && isSimulating)
-            ? 'rgba(239, 68, 68, 0.4)'
-            : 'rgba(244, 63, 94, 0.6)'; // Bright clear rose
-          ctx.setLineDash([4, 4]);
+          if (isPast && isSimulating) {
+            targetPath = travelPastPath;
+            hasTravelPast = true;
+          } else {
+            targetPath = travelNormalPath;
+            hasTravelNormal = true;
+          }
         }
-        ctx.stroke();
+
+        targetPath.moveTo(pStart.x, pStart.y);
+        targetPath.lineTo(pEnd.x, pEnd.y);
+      }
+
+      if (hasTravelNormal) {
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = 'rgba(244, 63, 94, 0.6)'; // Bright clear rose
+        ctx.setLineDash([4, 4]);
+        ctx.stroke(travelNormalPath);
         ctx.setLineDash([]);
+      }
+      if (hasTravelPast) {
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.4)';
+        ctx.setLineDash([4, 4]);
+        ctx.stroke(travelPastPath);
+        ctx.setLineDash([]);
+      }
+      if (hasCutFuture) {
+        ctx.strokeStyle = 'rgba(99, 102, 241, 0.45)'; // Semi-translucent for upcoming cut
+        ctx.lineWidth = 1.4;
+        ctx.stroke(cutFuturePath);
+      }
+      if (hasCutStatic) {
+        ctx.strokeStyle = '#818cf8'; // Full static view - vibrant solid indigo
+        ctx.lineWidth = 2.0;
+        ctx.stroke(cutStaticPath);
+      }
+      if (hasCutPast) {
+        ctx.strokeStyle = '#06b6d4'; // High-vis cyan for milled cut
+        ctx.lineWidth = 2.2;
+        ctx.stroke(cutPastPath);
       }
 
       // 5. Draw active milling tool
@@ -1794,8 +1865,17 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
 
 
     function togglePlay() {
+      const file = files[activeFileIndex];
+      if (!isPlaying && file && file.segments.length > 0 && activeSegmentIndex >= file.segments.length - 1) {
+        activeSegmentIndex = 0;
+        document.getElementById('timeline-slider').value = 0;
+        document.getElementById('slider-curr').innerText = 0;
+      }
       isPlaying = !isPlaying;
       document.getElementById('btn-play').innerText = isPlaying ? "Pause" : "Play";
+      if (isPlaying) {
+        requestRender();
+      }
     }
 
     function resetSimulation() {
@@ -1805,6 +1885,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
       document.getElementById('timeline-slider').value = 0;
       document.getElementById('slider-curr').innerText = 0;
       highlightGCodeLine(0);
+      requestRender();
     }
 
     function seekSimulation(val) {
@@ -1818,6 +1899,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
         const seg = file.segments[activeSegmentIndex];
         if(seg) highlightGCodeLine(seg.lineIndex);
       }
+      requestRender();
     }
 
     function setSimSpeed(speed) {
@@ -1994,6 +2076,7 @@ export function generateOfflineHtml(files: ParsedGCode[], settings: MachineSetti
           btnText.innerText = "Wymiary (Wyłączone)";
         }
       }
+      requestRender();
     }
 
 
